@@ -12,8 +12,3 @@
 #error "JPEGTool requires OpenMP support for Eigen's parallel operations."
 #endif
 
-namespace jpegtool::detail {
-
-void verify_build_configuration() noexcept {}
-
-}  // namespace jpegtool::detail
