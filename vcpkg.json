@@ -1,0 +1,27 @@
+{
+  "name": "jpegtool",
+  "version-string": "1.1.0",
+  "builtin-baseline": "3cd21e48a75f67acfef289da52893ce79144aaa1",
+  "dependencies": [
+    "argparse",
+    "eigen3",
+    "glaze",
+    "libjpeg-turbo",
+    "pugixml",
+    "spdlog"
+  ],
+  "features": {
+    "tests": {
+      "description": "Build JPEGTool tests and enable the jpegtran test reference",
+      "dependencies": [
+        "gtest",
+        {
+          "name": "libjpeg-turbo",
+          "features": [
+            "tools"
+          ]
+        }
+      ]
+    }
+  }
+}

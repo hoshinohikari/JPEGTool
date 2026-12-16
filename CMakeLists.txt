@@ -1,0 +1,85 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(JPEGTool VERSION 1.1.0 LANGUAGES CXX)
+
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "JPEGTool currently supports Windows x64 with MSVC only.")
+endif()
+
+option(JPEGTOOL_BUILD_TESTS "Build the GoogleTest and CLI smoke tests" OFF)
+
+find_package(JPEG REQUIRED)
+find_package(Eigen3 CONFIG REQUIRED)
+find_package(pugixml CONFIG REQUIRED)
+find_package(OpenMP REQUIRED COMPONENTS CXX)
+
+find_package(argparse CONFIG REQUIRED)
+find_package(glaze CONFIG REQUIRED)
+find_package(spdlog CONFIG REQUIRED)
+
+add_library(jpegtool_core STATIC
+  src/core/build_config.cpp
+  src/core/version.cpp
+)
+add_library(JPEGTool::core ALIAS jpegtool_core)
+
+target_include_directories(jpegtool_core
+  PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+)
+target_compile_features(jpegtool_core PUBLIC cxx_std_23)
+target_compile_definitions(jpegtool_core
+  PUBLIC JPEGTOOL_VERSION="${PROJECT_VERSION}"
+)
+target_compile_options(jpegtool_core
+  PRIVATE
+    /arch:AVX2
+    /W4
+    /permissive-
+)
+target_link_libraries(jpegtool_core
+  PUBLIC
+    JPEG::JPEG
+    Eigen3::Eigen
+    pugixml::pugixml
+    OpenMP::OpenMP_CXX
+)
+
+add_executable(jpegtool
+  src/cli/main.cpp
+)
+target_compile_features(jpegtool PRIVATE cxx_std_23)
+target_link_libraries(jpegtool
+  PRIVATE
+    JPEGTool::core
+    argparse::argparse
+    glaze::glaze
+    spdlog::spdlog
+)
+
+if(JPEGTOOL_BUILD_TESTS)
+  enable_testing()
+
+  find_package(GTest CONFIG REQUIRED)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+  add_executable(jpegtool_core_tests
+    tests/core/version_test.cpp
+  )
+  target_link_libraries(jpegtool_core_tests
+    PRIVATE
+      JPEGTool::core
+      GTest::gtest_main
+  )
+
+  include(GoogleTest)
+  gtest_discover_tests(jpegtool_core_tests)
+
+  add_test(
+    NAME jpegtool_cli_smoke
+    COMMAND
+      "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_smoke.py"
+      "$<TARGET_FILE:jpegtool>"
+  )
+endif()
