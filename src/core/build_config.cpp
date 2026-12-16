@@ -11,4 +11,3 @@
 #if !defined(_OPENMP)
 #error "JPEGTool requires OpenMP support for Eigen's parallel operations."
 #endif
-
