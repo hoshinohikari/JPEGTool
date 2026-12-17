@@ -90,6 +90,10 @@ target_sources(jpegtool_core PRIVATE
   src/chroma/candidate_search.cpp
 )
 
+target_sources(jpegtool_core PRIVATE
+  src/chroma/auto_chroma.cpp
+)
+
 if(JPEGTOOL_BUILD_TESTS)
   enable_testing()
 
@@ -204,4 +208,14 @@ if(JPEGTOOL_BUILD_TESTS)
       GTest::gtest_main
   )
   gtest_discover_tests(jpegtool_candidate_search_tests)
+
+  add_executable(jpegtool_auto_chroma_tests
+    tests/core/auto_chroma_test.cpp
+  )
+  target_link_libraries(jpegtool_auto_chroma_tests
+    PRIVATE
+      JPEGTool::core
+      GTest::gtest_main
+  )
+  gtest_discover_tests(jpegtool_auto_chroma_tests)
 endif()

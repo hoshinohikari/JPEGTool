@@ -159,6 +159,29 @@ TEST(JpegPublish, MetadataPreflightAndWriterFeedVerifiedPublication) {
   }
 }
 
+TEST(JpegPublish, FinalEncodingCountMismatchFailsBeforeStaging) {
+  TemporaryDirectory directory;
+  const auto source_bytes = make_source_jpeg();
+  const auto source = jpegtool::read_jpeg(source_bytes);
+  ASSERT_TRUE(source.has_value());
+
+  const auto input_path = directory.path() / "input.jpg";
+  const auto output_path = directory.path() / "output.jpg";
+  write_bytes(input_path, source_bytes);
+  const auto input = jpegtool::capture_publish_input(input_path);
+  ASSERT_TRUE(input.has_value());
+  const auto encoded = jpegtool::write_jpeg_coefficients(*source);
+  ASSERT_TRUE(encoded.has_value());
+
+  const auto result = jpegtool::write_and_publish_jpeg(
+      *input, output_path, *source, *source, {}, {}, {}, encoded->size() + 1);
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code,
+            jpegtool::PublishErrorCode::byte_count_mismatch);
+  EXPECT_FALSE(std::filesystem::exists(output_path));
+  EXPECT_EQ(count_staging_files(directory.path()), 0);
+}
+
 TEST(JpegPublish, InterruptedWritePreservesOldTargetAndCleansStagingFile) {
   TemporaryDirectory directory;
   const auto source_bytes = make_source_jpeg();

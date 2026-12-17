@@ -174,3 +174,42 @@ TEST(JpegWriter, RoundTripsAllSamplingAndScanModesWithoutRequantizing) {
     }
   }
 }
+
+TEST(JpegWriter, CountOnlyDestinationMatchesTheVectorWriter) {
+  constexpr std::array<jpegtool::JpegScanMode, 3> scan_modes{
+      jpegtool::JpegScanMode::sequential,
+      jpegtool::JpegScanMode::progressive,
+      jpegtool::JpegScanMode::preserve};
+
+  for (const bool use_420 : {false, true}) {
+    for (const bool progressive_input : {false, true}) {
+      const auto source_bytes = make_source_jpeg(use_420, progressive_input);
+      const auto source = jpegtool::read_jpeg(source_bytes);
+      ASSERT_TRUE(source.has_value())
+          << (source.has_value() ? "" : source.error().message);
+      auto large_output_image = *source;
+      large_output_image.markers.push_back(jpegtool::JpegMarker{
+          .code = JPEG_APP0 + 11,
+          .sequence = 99,
+          .original_data_length = 40000,
+          .data = std::vector<std::uint8_t>(40000, 0xa5),
+      });
+
+      for (const jpegtool::JpegScanMode scan_mode : scan_modes) {
+        SCOPED_TRACE(::testing::Message()
+                     << "sampling=" << (use_420 ? "4:2:0" : "4:4:4")
+                     << ", progressive input=" << progressive_input
+                     << ", scan mode=" << static_cast<int>(scan_mode));
+        const auto encoded = jpegtool::write_jpeg_coefficients(
+            large_output_image, {.scan_mode = scan_mode});
+        ASSERT_TRUE(encoded.has_value())
+            << (encoded.has_value() ? "" : encoded.error().message);
+        const auto count = jpegtool::count_jpeg_coefficients(
+            large_output_image, {.scan_mode = scan_mode});
+        ASSERT_TRUE(count.has_value())
+            << (count.has_value() ? "" : count.error().message);
+        EXPECT_EQ(*count, encoded->size());
+      }
+    }
+  }
+}

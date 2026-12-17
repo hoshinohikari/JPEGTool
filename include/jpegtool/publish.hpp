@@ -146,6 +146,8 @@ write_and_publish_jpeg(const PublishInputFile& input,
                        const JpegImage& transformed_image,
                        MetadataTransformRequest metadata_request = {},
                        JpegWriteOptions write_options = {},
-                       PublishOptions publish_options = {});
+                       PublishOptions publish_options = {},
+                       std::optional<std::uint64_t>
+                           expected_encoded_byte_count = std::nullopt);
 
 }  // namespace jpegtool
