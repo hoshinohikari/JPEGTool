@@ -87,6 +87,13 @@ if(JPEGTOOL_BUILD_TESTS)
 
   find_package(GTest CONFIG REQUIRED)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  find_program(JPEGTOOL_CJPEG_EXECUTABLE
+    NAMES cjpeg cjpeg.exe
+    HINTS
+      "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/tools/libjpeg-turbo"
+      "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/tools/libjpeg-turbo"
+    REQUIRED
+  )
 
   add_executable(jpegtool_core_tests
     tests/core/version_test.cpp
@@ -127,6 +134,7 @@ if(JPEGTOOL_BUILD_TESTS)
       "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_smoke.py"
       "$<TARGET_FILE:jpegtool>"
+      "${JPEGTOOL_CJPEG_EXECUTABLE}"
   )
 
   add_executable(jpegtool_memory_budget_tests

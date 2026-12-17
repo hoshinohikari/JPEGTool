@@ -1213,7 +1213,7 @@ std::expected<void, MetadataError> synchronize_xmp_packets(
   }
   const bool direction_changed =
       request.direction != DirectionTransform::identity;
-  if (direction_changed) {
+  if (direction_changed || request.normalize_orientation) {
     for (const auto& [property_namespace, name, expected, replacement,
                       maximum] :
          {std::tuple<std::string_view, std::string_view,
@@ -2156,7 +2156,7 @@ std::expected<std::vector<MetadataChange>, MetadataError> update_exif_fields(
                                      .field = std::move(field)});
   };
 
-  if (direction_changed) {
+  if (direction_changed || request.normalize_orientation) {
     for (const std::uint16_t tag : {kOrientationTag}) {
       const auto entries = entries_for_tag(document->ifd0, tag);
       for (const TiffEntry* entry : entries) {

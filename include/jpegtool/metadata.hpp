@@ -52,6 +52,9 @@ struct MetadataChange {
 struct MetadataTransformRequest {
   DirectionTransform direction{DirectionTransform::identity};
   bool chroma_resampled{};
+  // The user requested a direction operation even if its composed mapping is
+  // identity, so stored display metadata must still be normalized.
+  bool normalize_orientation{};
 };
 
 // Validates marker metadata and prepares the exact marker payloads the writer
