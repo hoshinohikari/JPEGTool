@@ -1,0 +1,53 @@
+{
+  "format_version": 1,
+  "orientation": {
+    "input": [[1, 2, 3], [4, 5, 6]],
+    "expected": {
+      "1": [[1, 2, 3], [4, 5, 6]],
+      "2": [[3, 2, 1], [6, 5, 4]],
+      "3": [[6, 5, 4], [3, 2, 1]],
+      "4": [[4, 5, 6], [1, 2, 3]],
+      "5": [[1, 4], [2, 5], [3, 6]],
+      "6": [[4, 1], [5, 2], [6, 3]],
+      "7": [[6, 3], [5, 2], [4, 1]],
+      "8": [[3, 6], [2, 5], [1, 4]]
+    }
+  },
+  "dct": {
+    "constant_block_size": 8,
+    "constant_value": 3.0,
+    "constant_dc": 24.0,
+    "constant_ac": 0.0,
+    "two_point_matrix": [
+      [0.7071067811865476, 0.7071067811865476],
+      [0.7071067811865476, -0.7071067811865476]
+    ],
+    "two_point_constant_coefficients": [[2.0, 0.0], [0.0, 0.0]]
+  },
+  "box_odd_edge": {
+    "input": [[0, 2, 10], [4, 6, 14], [20, 22, 30]],
+    "expected": [[3.0, 12.0], [21.0, 30.0]]
+  },
+  "box_impulse": {
+    "input": [[1.0, 0.0], [0.0, 0.0]],
+    "expected": [[0.25]]
+  },
+  "half_away_rounding": {
+    "values": [-1.5, -0.5, -0.499, 0.499, 0.5, 1.5],
+    "expected": [-2, -1, 0, 0, 1, 2]
+  },
+  "quantization_error": {
+    "reference": [[0, 10], [20, 30]],
+    "q100": [[-1, 12], [19, 34]],
+    "candidate": [[3, 12], [16, 29]],
+    "candidate_rmse": 2.7386127875258306,
+    "q100_rmse": 2.345207879911715,
+    "sample_error_increment": [[2, 0], [3, -3]],
+    "max_sample_error_increment": 3.0
+  },
+  "visible_block_edges": {
+    "error_plane_shape": [9, 9],
+    "nonzero_errors": [[0, 7, 2], [8, 8, 4]],
+    "expected_block_maxima": [[2.0, 0.0], [0.0, 4.0]]
+  }
+}
