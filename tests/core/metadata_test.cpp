@@ -431,6 +431,26 @@ TEST(MetadataPreparation, UpdatesExistingExifDimensionsInBothByteOrders) {
   }
 }
 
+TEST(MetadataPreparation, NormalizesExifOrientationForIdentityIntent) {
+  const jpegtool::JpegImage source = make_image(true);
+
+  const auto result = jpegtool::prepare_metadata_for_write(
+      source, source,
+      {.direction = jpegtool::DirectionTransform::identity,
+       .normalize_orientation = true});
+
+  ASSERT_TRUE(result.has_value())
+      << (result.has_value() ? "" : result.error().message);
+  const auto orientation =
+      jpegtool::read_exif_orientation_metadata(result->image);
+  ASSERT_TRUE(orientation.has_value())
+      << (orientation.has_value() ? "" : orientation.error().message);
+  EXPECT_TRUE(orientation->orientation_present);
+  EXPECT_EQ(orientation->orientation, 1U);
+  EXPECT_EQ(result->image.info.width, source.info.width);
+  EXPECT_EQ(result->image.info.height, source.info.height);
+}
+
 TEST(MetadataPreparation, RejectsAnInvalidReferencedExifDirectoryOffset) {
   for (const bool little_endian : {true, false}) {
     SCOPED_TRACE(little_endian ? "little endian TIFF" : "big endian TIFF");

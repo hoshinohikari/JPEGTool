@@ -1,18 +1,1511 @@
 #include <argparse/argparse.hpp>
 #include <glaze/glaze.hpp>
+#include <spdlog/async.h>
+#include <spdlog/logger.h>
+#include <spdlog/sinks/basic_file_sink.h>
+#include <spdlog/sinks/stdout_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include "jpegtool/coefficient_compare.hpp"
+#include "jpegtool/jpeg_reader.hpp"
+#include "jpegtool/jpeg_writer.hpp"
+#include "jpegtool/memory_budget.hpp"
+#include "jpegtool/metadata.hpp"
+#include "jpegtool/orientation_transform.hpp"
+#include "jpegtool/publish.hpp"
 #include "jpegtool/version.hpp"
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace jpegtool::cli {
+
+enum class ExitCode : int {
+  success = 0,
+  invalid_arguments = 2,
+  unsupported_input = 3,
+  imperfect_transform = 4,
+  file_or_resource = 5,
+  encoding_or_verification = 6,
+};
+
+struct CliFailure {
+  int exit_code{};
+  std::string mode;
+  std::string message;
+};
+
+template <typename T>
+using CliResult = std::expected<T, CliFailure>;
+
+struct CommandLine {
+  std::string input;
+  std::optional<std::string> compare_path;
+  std::optional<std::string> output_path;
+  std::optional<std::string> log_file;
+  std::vector<jpegtool::DirectionTransform> operations;
+  std::string encoding{"preserve"};
+  std::string orientation{"display"};
+  std::optional<std::uint64_t> memory_limit_mib;
+  bool info{};
+  bool optimize{};
+  bool auto_orient{};
+  bool overwrite{};
+  bool preserve_timestamps{};
+  bool verify{true};
+  bool json{};
+  bool verbose{};
+  bool help{};
+  bool version{};
+  bool encoding_used{};
+  bool orientation_used{};
+  bool output_used{};
+  bool verify_used{};
+  bool no_verify_used{};
+};
 
 struct VersionReport {
   std::string application{"JPEGTool"};
   std::string version;
 };
 
-int main(int argc, char* argv[]) {
+struct ErrorReport {
+  std::string status{"error"};
+  std::string mode;
+  int exit_code{};
+  std::string message;
+};
+
+struct DimensionsReport {
+  std::uint32_t width{};
+  std::uint32_t height{};
+};
+
+struct ComponentInfoReport {
+  std::uint8_t id{};
+  std::array<std::uint8_t, 2> sampling_factor{};
+  std::uint32_t sample_width{};
+  std::uint32_t sample_height{};
+  std::uint32_t block_columns{};
+  std::uint32_t block_rows{};
+  std::uint8_t quantization_table_id{};
+  std::optional<std::array<std::uint16_t, 64>> quantization_table;
+};
+
+struct IccInfoReport {
+  std::string status{"absent"};
+  std::uint32_t fragment_count{};
+  std::uint32_t declared_fragment_count{};
+  std::uint64_t payload_bytes{};
+};
+
+struct TransformCapabilityReport {
+  std::string transform;
+  bool executable{};
+  std::optional<DimensionsReport> output_size;
+  std::optional<std::string> reason;
+};
+
+struct InfoReport {
+  std::string mode{"info"};
+  std::string status{"success"};
+  std::string input;
+  std::uint64_t input_bytes{};
+  DimensionsReport stored_size;
+  DimensionsReport display_size;
+  std::uint16_t orientation{1};
+  bool orientation_present{};
+  std::string sampling;
+  std::string encoding;
+  std::vector<ComponentInfoReport> components;
+  IccInfoReport icc_profile;
+  std::vector<TransformCapabilityReport> perfect_transforms;
+  std::vector<std::string> metadata_warnings;
+};
+
+struct FirstCoefficientDifferenceReport {
+  std::uint32_t block_x{};
+  std::uint32_t block_y{};
+  std::uint8_t frequency_u{};
+  std::uint8_t frequency_v{};
+  std::int16_t left_value{};
+  std::int16_t right_value{};
+};
+
+struct FirstQuantizationDifferenceReport {
+  std::uint8_t frequency_u{};
+  std::uint8_t frequency_v{};
+  std::uint16_t left_value{};
+  std::uint16_t right_value{};
+};
+
+struct QuantizationComparisonReport {
+  std::uint32_t differing_entry_count{};
+  std::optional<FirstQuantizationDifferenceReport> first_difference;
+};
+
+struct ComponentComparisonReport {
+  std::uint8_t component_id{};
+  bool coefficients_comparable{};
+  std::optional<std::uint64_t> differing_coefficient_count;
+  std::optional<FirstCoefficientDifferenceReport> first_difference;
+  std::vector<std::string> incomparable_reasons;
+  std::optional<QuantizationComparisonReport> quantization_table;
+};
+
+struct IccComparisonReport {
+  std::string status;
+  std::optional<std::string> left_unavailable_reason;
+  std::optional<std::string> right_unavailable_reason;
+};
+
+struct CompareReport {
+  std::string mode{"compare"};
+  std::string status{"success"};
+  std::string left;
+  std::string right;
+  DimensionsReport left_size;
+  DimensionsReport right_size;
+  bool image_dimensions_match{};
+  std::optional<std::string> direction_transform;
+  std::vector<ComponentComparisonReport> components;
+  IccComparisonReport icc_profile;
+};
+
+struct ProcessReport {
+  std::string mode{"process"};
+  std::string status{"success"};
+  std::string input;
+  std::string output;
+  DimensionsReport input_size;
+  DimensionsReport output_size;
+  std::uint64_t input_bytes{};
+  std::uint64_t output_bytes{};
+  std::int64_t size_change_bytes{};
+  std::string input_sampling;
+  std::string output_sampling;
+  std::string encoding;
+  bool optimized{};
+  bool auto_orient{};
+  std::vector<std::string> operations;
+  std::string direction_transform;
+  std::uint16_t input_orientation{1};
+  std::uint16_t output_orientation{1};
+  std::string verification;
+  std::optional<std::uint64_t> y_differing_coefficients;
+  std::uint64_t estimated_memory_bytes{};
+  std::optional<std::uint64_t> memory_limit_bytes;
+  std::vector<std::string> warnings;
+};
+
+struct LoadedJpeg {
+  std::filesystem::path path;
+  std::vector<std::uint8_t> bytes;
+  jpegtool::JpegImage image;
+};
+
+struct IccFragment {
+  std::uint8_t sequence{};
+  std::uint8_t total{};
+  std::size_t payload_size{};
+};
+
+class LoggingSession {
+ public:
+  LoggingSession(bool verbose, const std::optional<std::string>& log_file) {
+    auto console = std::make_shared<spdlog::sinks::stderr_sink_mt>();
+    std::vector<spdlog::sink_ptr> sinks{console};
+
+    if (log_file.has_value()) {
+      sinks.push_back(std::make_shared<spdlog::sinks::basic_file_sink_mt>(
+          *log_file, false));
+    }
+
+    asynchronous_ = verbose || log_file.has_value();
+    if (asynchronous_) {
+      spdlog::init_thread_pool(8192, 1);
+      logger_ = std::make_shared<spdlog::async_logger>(
+          "jpegtool", sinks.begin(), sinks.end(), spdlog::thread_pool(),
+          spdlog::async_overflow_policy::block);
+      logger_->set_level(verbose ? spdlog::level::debug
+                                 : spdlog::level::info);
+      logger_->flush_on(spdlog::level::err);
+    } else {
+      logger_ = std::make_shared<spdlog::logger>("jpegtool", console);
+      logger_->set_level(spdlog::level::warn);
+    }
+    logger_->set_pattern("%Y-%m-%d %H:%M:%S.%e [%^%l%$] %v");
+  }
+
+  LoggingSession(const LoggingSession&) = delete;
+  LoggingSession& operator=(const LoggingSession&) = delete;
+
+  ~LoggingSession() {
+    if (asynchronous_) {
+      try {
+        logger_->flush();
+        spdlog::shutdown();
+        logger_.reset();
+      } catch (...) {
+      }
+    }
+  }
+
+  [[nodiscard]] std::shared_ptr<spdlog::logger> logger() const {
+    return logger_;
+  }
+
+ private:
+  std::shared_ptr<spdlog::logger> logger_;
+  bool asynchronous_{};
+};
+
+[[nodiscard]] CliFailure failure(ExitCode code, std::string mode,
+                                 std::string message) {
+  return CliFailure{static_cast<int>(code), std::move(mode),
+                    std::move(message)};
+}
+
+[[nodiscard]] std::string path_to_utf8(const std::filesystem::path& path) {
+  const std::u8string value = path.u8string();
+  return std::string(reinterpret_cast<const char*>(value.data()),
+                     value.size());
+}
+
+[[nodiscard]] std::filesystem::path path_from_utf8(std::string_view value) {
+  const auto* data = reinterpret_cast<const char8_t*>(value.data());
+  return std::filesystem::path(std::u8string(data, data + value.size()));
+}
+
+[[nodiscard]] std::string wide_to_utf8(std::wstring_view value) {
+  if (value.empty()) {
+    return {};
+  }
+  if (value.size() > static_cast<std::size_t>(
+                         std::numeric_limits<int>::max())) {
+    throw std::length_error("A command-line argument is too long.");
+  }
+  const int input_length = static_cast<int>(value.size());
+  const int output_length = WideCharToMultiByte(
+      CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), input_length, nullptr, 0,
+      nullptr, nullptr);
+  if (output_length <= 0) {
+    throw std::runtime_error("Unable to convert a command-line argument to UTF-8.");
+  }
+  std::string result(static_cast<std::size_t>(output_length), '\0');
+  if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+                          input_length, result.data(), output_length, nullptr,
+                          nullptr) != output_length) {
+    throw std::runtime_error("Unable to convert a command-line argument to UTF-8.");
+  }
+  return result;
+}
+
+[[nodiscard]] bool write_json(const auto& report) {
+  std::string serialized;
+  if (glz::write<glz::opts{.skip_null_members = false}>(report, serialized)) {
+    return false;
+  }
+  std::cout << serialized << '\n';
+  return static_cast<bool>(std::cout);
+}
+
+[[nodiscard]] std::string sampling_name(jpegtool::JpegSampling sampling) {
+  switch (sampling) {
+    case jpegtool::JpegSampling::yuv444:
+      return "444";
+    case jpegtool::JpegSampling::yuv420:
+      return "420";
+  }
+  return "unknown";
+}
+
+[[nodiscard]] std::string encoding_name(jpegtool::JpegEncoding encoding) {
+  switch (encoding) {
+    case jpegtool::JpegEncoding::baseline:
+      return "baseline";
+    case jpegtool::JpegEncoding::progressive:
+      return "progressive";
+  }
+  return "unknown";
+}
+
+[[nodiscard]] std::string transform_name(
+    jpegtool::DirectionTransform transform) {
+  switch (transform) {
+    case jpegtool::DirectionTransform::identity:
+      return "identity";
+    case jpegtool::DirectionTransform::flip_horizontal:
+      return "flip_horizontal";
+    case jpegtool::DirectionTransform::rotate_180:
+      return "rotate_180";
+    case jpegtool::DirectionTransform::flip_vertical:
+      return "flip_vertical";
+    case jpegtool::DirectionTransform::transpose:
+      return "transpose";
+    case jpegtool::DirectionTransform::rotate_90_cw:
+      return "rotate_90";
+    case jpegtool::DirectionTransform::transverse:
+      return "transverse";
+    case jpegtool::DirectionTransform::rotate_270_cw:
+      return "rotate_270";
+  }
+  return "unknown";
+}
+
+[[nodiscard]] std::string transform_suffix(
+    jpegtool::DirectionTransform transform) {
+  switch (transform) {
+    case jpegtool::DirectionTransform::identity:
+      return "_identity";
+    case jpegtool::DirectionTransform::flip_horizontal:
+      return "_fliph";
+    case jpegtool::DirectionTransform::rotate_180:
+      return "_rot180";
+    case jpegtool::DirectionTransform::flip_vertical:
+      return "_flipv";
+    case jpegtool::DirectionTransform::transpose:
+      return "_transpose";
+    case jpegtool::DirectionTransform::rotate_90_cw:
+      return "_rot90";
+    case jpegtool::DirectionTransform::transverse:
+      return "_transverse";
+    case jpegtool::DirectionTransform::rotate_270_cw:
+      return "_rot270";
+  }
+  return "_identity";
+}
+
+[[nodiscard]] jpegtool::DirectionTransform parse_rotation(
+    const std::string& value) {
+  if (value == "90") {
+    return jpegtool::DirectionTransform::rotate_90_cw;
+  }
+  if (value == "180") {
+    return jpegtool::DirectionTransform::rotate_180;
+  }
+  return jpegtool::DirectionTransform::rotate_270_cw;
+}
+
+[[nodiscard]] std::vector<std::string> operation_names(
+    const std::vector<jpegtool::DirectionTransform>& operations) {
+  std::vector<std::string> names;
+  names.reserve(operations.size());
+  for (const auto operation : operations) {
+    names.push_back(transform_name(operation));
+  }
+  return names;
+}
+
+[[nodiscard]] std::string join_strings(
+    const std::vector<std::string>& values, std::string_view separator) {
+  std::string result;
+  for (const std::string& value : values) {
+    if (!result.empty()) {
+      result.append(separator);
+    }
+    result += value;
+  }
+  return result;
+}
+
+[[nodiscard]] std::string icc_status_name(
+    jpegtool::IccProfileComparisonStatus status) {
+  switch (status) {
+    case jpegtool::IccProfileComparisonStatus::identical:
+      return "identical";
+    case jpegtool::IccProfileComparisonStatus::different:
+      return "different";
+    case jpegtool::IccProfileComparisonStatus::unavailable:
+      return "unavailable";
+  }
+  return "unavailable";
+}
+
+[[nodiscard]] std::string incomparable_reason_name(
+    jpegtool::CoefficientIncomparableReason reason) {
+  switch (reason) {
+    case jpegtool::CoefficientIncomparableReason::image_dimensions_mismatch:
+      return "image_dimensions_mismatch";
+    case jpegtool::CoefficientIncomparableReason::component_id_mismatch:
+      return "component_id_mismatch";
+    case jpegtool::CoefficientIncomparableReason::sampling_grid_mismatch:
+      return "sampling_grid_mismatch";
+    case jpegtool::CoefficientIncomparableReason::sample_dimensions_mismatch:
+      return "sample_dimensions_mismatch";
+    case jpegtool::CoefficientIncomparableReason::block_grid_mismatch:
+      return "block_grid_mismatch";
+  }
+  return "unknown";
+}
+
+[[nodiscard]] DimensionsReport display_dimensions(
+    const jpegtool::JpegImage& image, std::uint16_t orientation) {
+  const bool swaps_axes = orientation >= 5 && orientation <= 8;
+  return swaps_axes
+             ? DimensionsReport{image.info.height, image.info.width}
+             : DimensionsReport{image.info.width, image.info.height};
+}
+
+[[nodiscard]] IccInfoReport summarize_icc(const jpegtool::JpegImage& image) {
+  constexpr std::string_view signature{"ICC_PROFILE\0", 12};
+  std::vector<IccFragment> fragments;
+  std::uint8_t declared_total = 0;
+  bool valid = true;
+  std::uint64_t payload_bytes = 0;
+
+  for (const jpegtool::JpegMarker& marker : image.markers) {
+    if (marker.code != 0xe2 || marker.data.size() < signature.size() ||
+        !std::equal(signature.begin(), signature.end(),
+                    marker.data.begin())) {
+      continue;
+    }
+    if (marker.data.size() < 14) {
+      valid = false;
+      continue;
+    }
+    const std::uint8_t sequence = marker.data[12];
+    const std::uint8_t total = marker.data[13];
+    if (sequence == 0 || total == 0 || sequence > total ||
+        (declared_total != 0 && declared_total != total)) {
+      valid = false;
+    }
+    if (declared_total == 0) {
+      declared_total = total;
+    }
+    fragments.push_back(
+        IccFragment{sequence, total, marker.data.size() - 14});
+    payload_bytes += marker.data.size() - 14;
+  }
+
+  if (fragments.empty()) {
+    return {};
+  }
+
+  std::array<bool, 256> seen{};
+  for (const IccFragment& fragment : fragments) {
+    if (seen[fragment.sequence]) {
+      valid = false;
+    }
+    seen[fragment.sequence] = true;
+  }
+  if (fragments.size() != declared_total) {
+    valid = false;
+  }
+  for (std::uint16_t index = 1; index <= declared_total; ++index) {
+    if (!seen[index]) {
+      valid = false;
+    }
+  }
+
+  return IccInfoReport{
+      .status = valid ? "present" : "invalid",
+      .fragment_count = static_cast<std::uint32_t>(fragments.size()),
+      .declared_fragment_count = declared_total,
+      .payload_bytes = payload_bytes,
+  };
+}
+
+[[nodiscard]] std::expected<std::uint64_t, jpegtool::MemoryBudgetError>
+image_memory_bytes(const jpegtool::JpegImage& image) {
+  std::uint64_t total = sizeof(image);
+  const auto add_bytes = [&](std::uint64_t bytes) {
+    if (bytes > std::numeric_limits<std::uint64_t>::max() - total) {
+      return false;
+    }
+    total += bytes;
+    return true;
+  };
+  const auto add_capacity = [&](std::size_t capacity, std::size_t element) {
+    if (capacity > std::numeric_limits<std::uint64_t>::max() / element) {
+      return false;
+    }
+    return add_bytes(static_cast<std::uint64_t>(capacity) * element);
+  };
+
+  for (const jpegtool::JpegComponent& component : image.components) {
+    if (!add_capacity(component.blocks.capacity(),
+                      sizeof(jpegtool::JpegBlock))) {
+      return std::unexpected(jpegtool::MemoryBudgetError{
+          .code = jpegtool::MemoryBudgetErrorCode::overflow,
+          .message = "The image memory estimate overflowed.",
+          .stage = jpegtool::MemoryStage::transform,
+      });
+    }
+  }
+  if (!add_capacity(image.markers.capacity(), sizeof(jpegtool::JpegMarker))) {
+    return std::unexpected(jpegtool::MemoryBudgetError{
+        .code = jpegtool::MemoryBudgetErrorCode::overflow,
+        .message = "The image memory estimate overflowed.",
+        .stage = jpegtool::MemoryStage::transform,
+    });
+  }
+  for (const jpegtool::JpegMarker& marker : image.markers) {
+    if (!add_bytes(marker.data.capacity())) {
+      return std::unexpected(jpegtool::MemoryBudgetError{
+          .code = jpegtool::MemoryBudgetErrorCode::overflow,
+          .message = "The image memory estimate overflowed.",
+          .stage = jpegtool::MemoryStage::transform,
+      });
+    }
+  }
+  return total;
+}
+
+[[nodiscard]] CliResult<jpegtool::MemoryBudgetPlan> plan_process_memory(
+    const LoadedJpeg& source, std::uint64_t target_image_bytes,
+    const std::optional<std::uint64_t>& memory_limit_mib) {
+  const auto source_image_bytes = image_memory_bytes(source.image);
+  if (!source_image_bytes) {
+    return std::unexpected(failure(ExitCode::file_or_resource, "process",
+                                   std::string(source_image_bytes.error().message)));
+  }
+
+  const std::uint64_t output_estimate =
+      std::max<std::uint64_t>(source.bytes.size(), target_image_bytes);
+  const std::array<jpegtool::MemoryAllocationEstimate, 2> reader_allocations{{
+      {"compressed input", source.bytes.size()},
+      {"retained source image", *source_image_bytes},
+  }};
+  const std::array<jpegtool::MemoryAllocationEstimate, 3> transform_allocations{{
+      {"compressed input", source.bytes.size()},
+      {"retained source image", *source_image_bytes},
+      {"transformed image", target_image_bytes},
+  }};
+  const std::array<jpegtool::MemoryAllocationEstimate, 5> encoding_allocations{{
+      {"compressed input", source.bytes.size()},
+      {"retained source image", *source_image_bytes},
+      {"transformed image", target_image_bytes},
+      {"metadata-prepared image", target_image_bytes},
+      {"encoded output estimate", output_estimate},
+  }};
+  const std::array<jpegtool::MemoryStageRequest, 3> stages{{
+      {jpegtool::MemoryStage::reader, reader_allocations},
+      {jpegtool::MemoryStage::transform, transform_allocations},
+      {jpegtool::MemoryStage::encoding, encoding_allocations},
+  }};
+
+  auto plan = jpegtool::plan_memory_budget(stages, memory_limit_mib);
+  if (!plan) {
+    std::string message(plan.error().message);
+    if (plan.error().estimated_memory_bytes != 0) {
+      message += " Estimated peak: ";
+      message += std::to_string(plan.error().estimated_memory_bytes);
+      message += " bytes.";
+    }
+    if (plan.error().memory_limit_bytes.has_value()) {
+      message += " Limit: ";
+      message += std::to_string(*plan.error().memory_limit_bytes);
+      message += " bytes.";
+    }
+    return std::unexpected(
+        failure(ExitCode::file_or_resource, "process", std::move(message)));
+  }
+  return *plan;
+}
+
+[[nodiscard]] CliResult<jpegtool::MemoryBudgetPlan> plan_compare_memory(
+    const LoadedJpeg& left, const LoadedJpeg& right,
+    std::uint64_t aligned_right_bytes,
+    const std::optional<std::uint64_t>& memory_limit_mib) {
+  const auto left_image_bytes = image_memory_bytes(left.image);
+  const auto right_image_bytes = image_memory_bytes(right.image);
+  if (!left_image_bytes || !right_image_bytes) {
+    return std::unexpected(failure(
+        ExitCode::file_or_resource, "compare",
+        "The coefficient comparison memory estimate overflowed."));
+  }
+
+  const std::array<jpegtool::MemoryAllocationEstimate, 4> read_allocations{{
+      {"left compressed input", left.bytes.size()},
+      {"left retained image", *left_image_bytes},
+      {"right compressed input", right.bytes.size()},
+      {"right retained image", *right_image_bytes},
+  }};
+  const std::array<jpegtool::MemoryAllocationEstimate, 5> align_allocations{{
+      {"left compressed input", left.bytes.size()},
+      {"left retained image", *left_image_bytes},
+      {"right compressed input", right.bytes.size()},
+      {"right retained image", *right_image_bytes},
+      {"aligned right image", aligned_right_bytes},
+  }};
+  const std::array<jpegtool::MemoryStageRequest, 2> stages{{
+      {jpegtool::MemoryStage::reader, read_allocations},
+      {jpegtool::MemoryStage::transform, align_allocations},
+  }};
+  auto plan = jpegtool::plan_memory_budget(stages, memory_limit_mib);
+  if (!plan) {
+    std::string message(plan.error().message);
+    if (plan.error().estimated_memory_bytes != 0) {
+      message += " Estimated peak: ";
+      message += std::to_string(plan.error().estimated_memory_bytes);
+      message += " bytes.";
+    }
+    if (plan.error().memory_limit_bytes.has_value()) {
+      message += " Limit: ";
+      message += std::to_string(*plan.error().memory_limit_bytes);
+      message += " bytes.";
+    }
+    return std::unexpected(
+        failure(ExitCode::file_or_resource, "compare", std::move(message)));
+  }
+  return *plan;
+}
+
+[[nodiscard]] int read_error_exit_code(
+    jpegtool::JpegReadErrorCode code) {
+  if (code == jpegtool::JpegReadErrorCode::resource_limit) {
+    return static_cast<int>(ExitCode::file_or_resource);
+  }
+  return static_cast<int>(ExitCode::unsupported_input);
+}
+
+[[nodiscard]] int direction_error_exit_code(
+    jpegtool::DirectionTransformErrorCode code) {
+  if (code == jpegtool::DirectionTransformErrorCode::invalid_exif_metadata) {
+    return static_cast<int>(ExitCode::unsupported_input);
+  }
+  return static_cast<int>(ExitCode::imperfect_transform);
+}
+
+[[nodiscard]] int publish_error_exit_code(
+    jpegtool::PublishErrorCode code) {
+  switch (code) {
+    case jpegtool::PublishErrorCode::invalid_argument:
+      return static_cast<int>(ExitCode::invalid_arguments);
+    case jpegtool::PublishErrorCode::metadata_failure:
+    case jpegtool::PublishErrorCode::encoding_failure:
+    case jpegtool::PublishErrorCode::verification_read_failure:
+    case jpegtool::PublishErrorCode::verification_failed:
+    case jpegtool::PublishErrorCode::byte_count_mismatch:
+      return static_cast<int>(ExitCode::encoding_or_verification);
+    case jpegtool::PublishErrorCode::input_not_found:
+    case jpegtool::PublishErrorCode::input_changed:
+    case jpegtool::PublishErrorCode::input_alias:
+    case jpegtool::PublishErrorCode::target_is_directory:
+    case jpegtool::PublishErrorCode::target_exists:
+    case jpegtool::PublishErrorCode::target_changed:
+    case jpegtool::PublishErrorCode::temporary_file_failure:
+    case jpegtool::PublishErrorCode::output_write_failure:
+    case jpegtool::PublishErrorCode::filesystem_failure:
+    case jpegtool::PublishErrorCode::resource_limit:
+      return static_cast<int>(ExitCode::file_or_resource);
+  }
+  return static_cast<int>(ExitCode::file_or_resource);
+}
+
+[[nodiscard]] CliResult<LoadedJpeg> load_jpeg(
+    const std::filesystem::path& path,
+    const std::optional<std::uint64_t>& memory_limit_bytes,
+    std::uint64_t held_memory_bytes, std::string mode) {
+  std::error_code file_error;
+  const std::uint64_t file_size = std::filesystem::file_size(path, file_error);
+  if (file_error) {
+    return std::unexpected(failure(
+        ExitCode::file_or_resource, std::move(mode),
+        "Unable to read the input file: " + file_error.message()));
+  }
+  if (file_size > std::numeric_limits<std::size_t>::max() ||
+      file_size > static_cast<std::uint64_t>(
+                      std::numeric_limits<std::streamsize>::max())) {
+    return std::unexpected(failure(
+        ExitCode::file_or_resource, std::move(mode),
+        "The input file is too large for this process to read."));
+  }
+
+  std::optional<std::uint64_t> available_memory = memory_limit_bytes;
+  if (memory_limit_bytes.has_value()) {
+    if (held_memory_bytes >= *memory_limit_bytes) {
+      return std::unexpected(failure(
+          ExitCode::file_or_resource, std::move(mode),
+          "The retained inputs exhaust the configured memory limit."));
+    }
+    available_memory = *memory_limit_bytes - held_memory_bytes;
+    if (file_size > *available_memory) {
+      return std::unexpected(failure(
+          ExitCode::file_or_resource, std::move(mode),
+          "The input bytes exceed the remaining configured memory limit."));
+    }
+  }
+
+  try {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+      return std::unexpected(failure(
+          ExitCode::file_or_resource, std::move(mode),
+          "Unable to open the input file."));
+    }
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(file_size));
+    if (!bytes.empty()) {
+      input.read(reinterpret_cast<char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+      if (input.gcount() != static_cast<std::streamsize>(bytes.size())) {
+        return std::unexpected(failure(
+            ExitCode::file_or_resource, std::move(mode),
+            "The input file changed or could not be read completely."));
+      }
+    }
+
+    jpegtool::JpegReadOptions options{
+        .memory_limit_bytes = available_memory,
+    };
+    auto image = jpegtool::read_jpeg(bytes, options);
+    if (!image) {
+      const int exit_code = read_error_exit_code(image.error().code);
+      std::string message = image.error().message;
+      if (image.error().code == jpegtool::JpegReadErrorCode::resource_limit) {
+        message += " Estimated reader peak: ";
+        message += std::to_string(image.error().estimated_memory_bytes);
+        message += " bytes.";
+        if (image.error().memory_limit_bytes.has_value()) {
+          message += " Limit: ";
+          message += std::to_string(*image.error().memory_limit_bytes);
+          message += " bytes.";
+        }
+      }
+      return std::unexpected(
+          CliFailure{exit_code, std::move(mode), std::move(message)});
+    }
+    return LoadedJpeg{path, std::move(bytes), std::move(*image)};
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(failure(
+        ExitCode::file_or_resource, std::move(mode),
+        "Not enough memory to read the JPEG."));
+  } catch (const std::exception& exception) {
+    return std::unexpected(failure(
+        ExitCode::file_or_resource, std::move(mode),
+        "Unable to read the JPEG: " + std::string(exception.what())));
+  }
+}
+
+[[nodiscard]] IccComparisonReport icc_comparison_report(
+    const jpegtool::IccProfileComparison& comparison) {
+  return IccComparisonReport{
+      .status = icc_status_name(comparison.status),
+      .left_unavailable_reason = comparison.left_unavailable_reason,
+      .right_unavailable_reason = comparison.right_unavailable_reason,
+  };
+}
+
+[[nodiscard]] CompareReport make_compare_report(
+    const LoadedJpeg& left, const LoadedJpeg& right,
+    const jpegtool::CoefficientComparison& comparison,
+    std::optional<jpegtool::DirectionTransform> transform) {
+  CompareReport report{
+      .left = path_to_utf8(left.path),
+      .right = path_to_utf8(right.path),
+      .left_size = {left.image.info.width, left.image.info.height},
+      .right_size = {right.image.info.width, right.image.info.height},
+      .image_dimensions_match = comparison.image_dimensions_match,
+      .direction_transform =
+          transform.has_value()
+              ? std::optional<std::string>(transform_name(*transform))
+              : std::nullopt,
+      .icc_profile = icc_comparison_report(comparison.icc_profile),
+  };
+  report.components.reserve(comparison.components.size());
+  for (const auto& component : comparison.components) {
+    ComponentComparisonReport item{
+        .component_id = component.component_id,
+        .coefficients_comparable = component.coefficients_comparable,
+        .differing_coefficient_count =
+            component.differing_coefficient_count,
+        .quantization_table = std::nullopt,
+    };
+    if (component.first_difference.has_value()) {
+      const auto& difference = *component.first_difference;
+      item.first_difference = FirstCoefficientDifferenceReport{
+          .block_x = difference.block_x,
+          .block_y = difference.block_y,
+          .frequency_u = difference.frequency_u,
+          .frequency_v = difference.frequency_v,
+          .left_value = difference.left_value,
+          .right_value = difference.right_value,
+      };
+    }
+    item.incomparable_reasons.reserve(component.incomparable_reasons.size());
+    for (const auto reason : component.incomparable_reasons) {
+      item.incomparable_reasons.push_back(incomparable_reason_name(reason));
+    }
+    if (component.quantization_table.has_value()) {
+      QuantizationComparisonReport table{
+          .differing_entry_count =
+              component.quantization_table->differing_entry_count,
+          .first_difference = std::nullopt,
+      };
+      if (component.quantization_table->first_difference.has_value()) {
+        const auto& difference =
+            *component.quantization_table->first_difference;
+        table.first_difference = FirstQuantizationDifferenceReport{
+            .frequency_u = difference.frequency_u,
+            .frequency_v = difference.frequency_v,
+            .left_value = difference.left_value,
+            .right_value = difference.right_value,
+        };
+      }
+      item.quantization_table = std::move(table);
+    }
+    report.components.push_back(std::move(item));
+  }
+  return report;
+}
+
+[[nodiscard]] InfoReport make_info_report(
+    const LoadedJpeg& loaded,
+    const jpegtool::ExifOrientationMetadata& orientation) {
+  const jpegtool::JpegImage& image = loaded.image;
+  InfoReport report{
+      .input = path_to_utf8(loaded.path),
+      .input_bytes = loaded.bytes.size(),
+      .stored_size = {image.info.width, image.info.height},
+      .display_size = display_dimensions(image, orientation.orientation),
+      .orientation = orientation.orientation,
+      .orientation_present = orientation.orientation_present,
+      .sampling = sampling_name(image.info.sampling),
+      .encoding = encoding_name(image.info.encoding),
+      .icc_profile = summarize_icc(image),
+  };
+
+  report.components.reserve(image.components.size());
+  for (const jpegtool::JpegComponent& component : image.components) {
+    ComponentInfoReport item{
+        .id = component.component_id,
+        .sampling_factor = {component.horizontal_sampling_factor,
+                            component.vertical_sampling_factor},
+        .sample_width = component.sample_width,
+        .sample_height = component.sample_height,
+        .block_columns = component.block_columns,
+        .block_rows = component.block_rows,
+        .quantization_table_id = component.quantization_table_id,
+    };
+    if (component.quantization_table_id < image.quantization_tables.size() &&
+        image.quantization_tables[component.quantization_table_id].has_value()) {
+      item.quantization_table =
+          image.quantization_tables[component.quantization_table_id]->values;
+    }
+    report.components.push_back(std::move(item));
+  }
+
+  constexpr std::array<jpegtool::DirectionTransform, 8> transforms{
+      jpegtool::DirectionTransform::identity,
+      jpegtool::DirectionTransform::flip_horizontal,
+      jpegtool::DirectionTransform::rotate_180,
+      jpegtool::DirectionTransform::flip_vertical,
+      jpegtool::DirectionTransform::transpose,
+      jpegtool::DirectionTransform::rotate_90_cw,
+      jpegtool::DirectionTransform::transverse,
+      jpegtool::DirectionTransform::rotate_270_cw,
+  };
+  for (const auto transform : transforms) {
+    const jpegtool::DirectionRequest request{
+        .reference = jpegtool::DirectionReference::stored,
+        .operations = {transform},
+    };
+    auto plan = jpegtool::plan_direction_transform(image, request);
+    if (!plan) {
+      report.perfect_transforms.push_back(TransformCapabilityReport{
+          .transform = transform_name(transform),
+          .executable = false,
+          .output_size = std::nullopt,
+          .reason = plan.error().message,
+      });
+      continue;
+    }
+    report.perfect_transforms.push_back(TransformCapabilityReport{
+        .transform = transform_name(transform),
+        .executable = true,
+        .output_size =
+            DimensionsReport{plan->output_width, plan->output_height},
+        .reason = std::nullopt,
+    });
+  }
+
+  auto metadata = jpegtool::prepare_metadata_for_write(image, image);
+  if (!metadata) {
+    report.metadata_warnings.push_back(
+        "Metadata check: " + metadata.error().message);
+  } else {
+    for (const auto& warning : metadata->warnings) {
+      report.metadata_warnings.push_back(warning.message);
+    }
+  }
+  if (report.icc_profile.status == "invalid") {
+    report.metadata_warnings.emplace_back(
+        "ICC profile fragments are incomplete or inconsistent.");
+  }
+  return report;
+}
+
+[[nodiscard]] std::filesystem::path automatic_output_path(
+    const std::filesystem::path& input,
+    const CommandLine& command_line,
+    jpegtool::DirectionTransform transform,
+    bool direction_requested) {
+  std::string suffix;
+  if (direction_requested) {
+    if (command_line.auto_orient && command_line.operations.empty()) {
+      suffix = "_oriented";
+    } else {
+      suffix = transform_suffix(transform);
+    }
+  } else {
+    suffix = "_optimized";
+  }
+  const std::string filename =
+      path_to_utf8(input.stem()) + suffix + path_to_utf8(input.extension());
+  return input.parent_path() / path_from_utf8(filename);
+}
+
+[[nodiscard]] jpegtool::JpegScanMode scan_mode(
+    const std::string& value) {
+  if (value == "sequential") {
+    return jpegtool::JpegScanMode::sequential;
+  }
+  if (value == "progressive") {
+    return jpegtool::JpegScanMode::progressive;
+  }
+  return jpegtool::JpegScanMode::preserve;
+}
+
+[[nodiscard]] std::string output_encoding_name(
+    const CommandLine& command_line, const jpegtool::JpegImage& source) {
+  if (command_line.encoding == "sequential") {
+    return "baseline";
+  }
+  if (command_line.encoding == "progressive") {
+    return "progressive";
+  }
+  return encoding_name(source.info.encoding);
+}
+
+[[nodiscard]] int emit_failure(
+    const CliFailure& error, bool json,
+    const std::shared_ptr<spdlog::logger>& logger) {
+  if (logger) {
+    logger->error("{}", error.message);
+  } else {
+    std::cerr << "error: " << error.message << '\n';
+  }
+  if (json) {
+    const ErrorReport report{
+        .mode = error.mode,
+        .exit_code = error.exit_code,
+        .message = error.message,
+    };
+    if (!write_json(report)) {
+      std::cerr << "error: unable to serialize the error report as JSON\n";
+      return static_cast<int>(ExitCode::encoding_or_verification);
+    }
+  }
+  return error.exit_code;
+}
+
+[[nodiscard]] std::optional<CliFailure> validate_mode(
+    const CommandLine& command_line) {
+  const bool direction_requested =
+      command_line.auto_orient || !command_line.operations.empty();
+  if (command_line.info && command_line.compare_path.has_value()) {
+    return failure(ExitCode::invalid_arguments, "arguments",
+                   "--info and --compare cannot be used together.");
+  }
+  if (command_line.auto_orient && command_line.orientation == "stored") {
+    return failure(ExitCode::invalid_arguments, "arguments",
+                   "--auto-orient requires the display reference.");
+  }
+
+  if (command_line.info) {
+    if (command_line.optimize || direction_requested ||
+        command_line.output_used || command_line.encoding_used ||
+        command_line.overwrite || command_line.preserve_timestamps ||
+        command_line.verify_used || command_line.no_verify_used) {
+      return failure(ExitCode::invalid_arguments, "info",
+                     "--info accepts read-only reporting options only.");
+    }
+    return std::nullopt;
+  }
+
+  if (command_line.compare_path.has_value()) {
+    if (command_line.optimize || command_line.auto_orient ||
+        command_line.output_used || command_line.encoding_used ||
+        command_line.overwrite || command_line.preserve_timestamps ||
+        command_line.verify_used || command_line.no_verify_used) {
+      return failure(ExitCode::invalid_arguments, "compare",
+                     "--compare accepts only direction alignment and reporting options.");
+    }
+    return std::nullopt;
+  }
+
+  if (!command_line.optimize && !direction_requested) {
+    return failure(ExitCode::invalid_arguments, "process",
+                   "Processing requires --optimize or a direction operation.");
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] int run_info(
+    const CommandLine& command_line,
+    const std::optional<std::uint64_t>& memory_limit_bytes,
+    const std::shared_ptr<spdlog::logger>& logger) {
+  const auto input_path = path_from_utf8(command_line.input);
+  auto loaded = load_jpeg(input_path, memory_limit_bytes, 0, "info");
+  if (!loaded) {
+    return emit_failure(loaded.error(), command_line.json, logger);
+  }
+  const auto orientation =
+      jpegtool::read_exif_orientation_metadata(loaded->image);
+  if (!orientation) {
+    return emit_failure(
+        failure(ExitCode::unsupported_input, "info",
+                "Unable to read EXIF orientation: " +
+                    orientation.error().message),
+        command_line.json, logger);
+  }
+
+  InfoReport report = make_info_report(*loaded, *orientation);
+  if (logger) {
+    logger->info("Read JPEG information for {} ({} x {}).",
+                 path_to_utf8(loaded->path), loaded->image.info.width,
+                 loaded->image.info.height);
+    for (const std::string& warning : report.metadata_warnings) {
+      logger->warn("{}", warning);
+    }
+  }
+  if (command_line.json) {
+    if (!write_json(report)) {
+      return emit_failure(
+          failure(ExitCode::encoding_or_verification, "info",
+                  "Unable to serialize the info report as JSON."),
+          false, logger);
+    }
+    return static_cast<int>(ExitCode::success);
+  }
+
+  std::cout << "JPEG info: " << report.input << '\n'
+            << "Bytes: " << report.input_bytes << '\n'
+            << "Stored: " << report.stored_size.width << " x "
+            << report.stored_size.height << "; display: "
+            << report.display_size.width << " x "
+            << report.display_size.height << '\n'
+            << "Sampling: " << report.sampling << "; encoding: "
+            << report.encoding << "; EXIF orientation: "
+            << report.orientation
+            << (report.orientation_present ? " (present)" : " (default)")
+            << '\n';
+  for (const ComponentInfoReport& component : report.components) {
+    std::cout << "Component " << static_cast<unsigned>(component.id)
+              << ": sampling "
+              << static_cast<unsigned>(component.sampling_factor[0]) << 'x'
+              << static_cast<unsigned>(component.sampling_factor[1])
+              << ", sample grid " << component.sample_width << " x "
+              << component.sample_height << ", blocks "
+              << component.block_columns << " x " << component.block_rows
+              << ", quantization table "
+              << static_cast<unsigned>(component.quantization_table_id)
+              << '\n';
+  }
+  std::cout << "ICC profile: " << report.icc_profile.status << " ("
+            << report.icc_profile.fragment_count << " fragments, "
+            << report.icc_profile.payload_bytes << " payload bytes)\n";
+  std::vector<std::string> executable_transforms;
+  for (const auto& transform : report.perfect_transforms) {
+    if (transform.executable) {
+      executable_transforms.push_back(transform.transform);
+    }
+  }
+  std::cout << "Perfect transforms: "
+            << (executable_transforms.empty()
+                    ? "none"
+                    : join_strings(executable_transforms, ", "))
+            << '\n';
+  for (const auto& warning : report.metadata_warnings) {
+    std::cout << "Warning: " << warning << '\n';
+  }
+  return static_cast<int>(ExitCode::success);
+}
+
+[[nodiscard]] int run_compare(
+    const CommandLine& command_line,
+    const std::optional<std::uint64_t>& memory_limit_bytes,
+    const std::shared_ptr<spdlog::logger>& logger) {
+  const auto left_path = path_from_utf8(command_line.input);
+  const auto right_path = path_from_utf8(*command_line.compare_path);
+  auto left = load_jpeg(left_path, memory_limit_bytes, 0, "compare");
+  if (!left) {
+    return emit_failure(left.error(), command_line.json, logger);
+  }
+
+  std::uint64_t held_bytes = left->bytes.size();
+  if (memory_limit_bytes.has_value()) {
+    auto left_memory = image_memory_bytes(left->image);
+    if (!left_memory ||
+        *left_memory > std::numeric_limits<std::uint64_t>::max() -
+                           held_bytes) {
+      return emit_failure(
+          failure(ExitCode::file_or_resource, "compare",
+                  "The coefficient comparison memory estimate overflowed."),
+          command_line.json, logger);
+    }
+    held_bytes += *left_memory;
+  }
+  auto right = load_jpeg(right_path, memory_limit_bytes, held_bytes, "compare");
+  if (!right) {
+    return emit_failure(right.error(), command_line.json, logger);
+  }
+
+  const bool direction_requested = !command_line.operations.empty();
+  const jpegtool::DirectionRequest direction_request{
+      .reference = command_line.orientation == "stored"
+                      ? jpegtool::DirectionReference::stored
+                      : jpegtool::DirectionReference::display,
+      .operations = command_line.operations,
+  };
+  std::optional<jpegtool::DirectionTransform> planned_transform;
+  std::uint64_t aligned_image_bytes = 0;
+  if (direction_requested) {
+    auto direction_plan =
+        jpegtool::plan_direction_transform(left->image, direction_request);
+    if (!direction_plan) {
+      return emit_failure(
+          failure(static_cast<ExitCode>(direction_error_exit_code(
+                      direction_plan.error().code)),
+                  "compare", direction_plan.error().message),
+          command_line.json, logger);
+    }
+    planned_transform = direction_plan->transform;
+    auto image_bytes = image_memory_bytes(right->image);
+    if (!image_bytes) {
+      return emit_failure(
+          failure(ExitCode::file_or_resource, "compare",
+                  "The aligned image memory estimate overflowed."),
+          command_line.json, logger);
+    }
+    aligned_image_bytes = *image_bytes;
+  }
+
+  auto memory_plan = plan_compare_memory(
+      *left, *right, aligned_image_bytes, command_line.memory_limit_mib);
+  if (!memory_plan) {
+    return emit_failure(memory_plan.error(), command_line.json, logger);
+  }
+
+  std::expected<jpegtool::CoefficientComparison,
+                jpegtool::CoefficientComparisonError>
+      direct_comparison = std::unexpected(
+          jpegtool::CoefficientComparisonError{});
+  std::expected<jpegtool::CoefficientComparison,
+                jpegtool::DirectionComparisonError>
+      aligned_comparison = std::unexpected(
+          jpegtool::DirectionComparisonError{});
+  if (direction_requested) {
+    aligned_comparison =
+        jpegtool::compare_coefficients_after_inverse_transform(
+            left->image, right->image, direction_request);
+    if (!aligned_comparison) {
+      if (aligned_comparison.error().transform_error.has_value()) {
+        const auto& transform_error =
+            *aligned_comparison.error().transform_error;
+        return emit_failure(
+            failure(static_cast<ExitCode>(direction_error_exit_code(
+                        transform_error.code)),
+                    "compare", transform_error.message),
+            command_line.json, logger);
+      }
+      return emit_failure(
+          failure(ExitCode::unsupported_input, "compare",
+                  aligned_comparison.error().comparison_error->message),
+          command_line.json, logger);
+    }
+  } else {
+    direct_comparison =
+        jpegtool::compare_coefficients(left->image, right->image);
+    if (!direct_comparison) {
+      return emit_failure(
+          failure(ExitCode::unsupported_input, "compare",
+                  direct_comparison.error().message),
+          command_line.json, logger);
+    }
+  }
+
+  const auto& comparison =
+      direction_requested ? *aligned_comparison : *direct_comparison;
+  CompareReport report =
+      make_compare_report(*left, *right, comparison, planned_transform);
+  if (logger) {
+    logger->info("Compared {} with {}.", path_to_utf8(left->path),
+                 path_to_utf8(right->path));
+    for (std::size_t index = 0; index < report.components.size(); ++index) {
+      const auto& component = report.components[index];
+      logger->debug("Component {} comparable: {}; differing coefficients: {}.",
+                    component.component_id,
+                    component.coefficients_comparable,
+                    component.differing_coefficient_count
+                        ? std::to_string(
+                              *component.differing_coefficient_count)
+                        : "unavailable");
+    }
+  }
+  if (command_line.json) {
+    if (!write_json(report)) {
+      return emit_failure(
+          failure(ExitCode::encoding_or_verification, "compare",
+                  "Unable to serialize the comparison report as JSON."),
+          false, logger);
+    }
+    return static_cast<int>(ExitCode::success);
+  }
+
+  std::cout << "JPEG coefficient comparison: " << report.left << " vs "
+            << report.right << '\n';
+  for (const auto& component : report.components) {
+    std::cout << "Component " << static_cast<unsigned>(component.component_id)
+              << ": ";
+    if (!component.differing_coefficient_count.has_value()) {
+      std::cout << "not directly comparable";
+      if (!component.incomparable_reasons.empty()) {
+        std::cout << " (" << component.incomparable_reasons.front() << ')';
+      }
+    } else {
+      std::cout << *component.differing_coefficient_count
+                << " differing coefficients";
+    }
+    if (component.quantization_table.has_value()) {
+      std::cout << "; " << component.quantization_table->differing_entry_count
+                << " differing quantization entries";
+    }
+    std::cout << '\n';
+    if (component.first_difference.has_value()) {
+      const auto& difference = *component.first_difference;
+      std::cout << "  First coefficient difference: block ("
+                << difference.block_x << ", " << difference.block_y
+                << "), frequency ("
+                << static_cast<unsigned>(difference.frequency_u) << ", "
+                << static_cast<unsigned>(difference.frequency_v) << "), "
+                << difference.left_value << " vs " << difference.right_value
+                << '\n';
+    }
+  }
+  std::cout << "ICC profile: " << report.icc_profile.status << '\n';
+  return static_cast<int>(ExitCode::success);
+}
+
+[[nodiscard]] int run_process(
+    const CommandLine& command_line,
+    const std::optional<std::uint64_t>& memory_limit_bytes,
+    const std::shared_ptr<spdlog::logger>& logger) {
+  const std::filesystem::path requested_input =
+      path_from_utf8(command_line.input);
+  auto captured = jpegtool::capture_publish_input(requested_input);
+  if (!captured) {
+    return emit_failure(
+        CliFailure{publish_error_exit_code(captured.error().code), "process",
+                   captured.error().message},
+        command_line.json, logger);
+  }
+
+  auto loaded =
+      load_jpeg(captured->path, memory_limit_bytes, 0, "process");
+  if (!loaded) {
+    return emit_failure(loaded.error(), command_line.json, logger);
+  }
+  const bool direction_requested =
+      command_line.auto_orient || !command_line.operations.empty();
+  const jpegtool::DirectionRequest direction_request{
+      .reference = command_line.orientation == "stored"
+                      ? jpegtool::DirectionReference::stored
+                      : jpegtool::DirectionReference::display,
+      .operations = command_line.operations,
+  };
+
+  std::optional<jpegtool::DirectionTransformPlan> direction_plan;
+  if (direction_requested) {
+    auto planned =
+        jpegtool::plan_direction_transform(loaded->image, direction_request);
+    if (!planned) {
+      return emit_failure(
+          failure(static_cast<ExitCode>(direction_error_exit_code(
+                      planned.error().code)),
+                  "process", planned.error().message),
+          command_line.json, logger);
+    }
+    direction_plan = *planned;
+  }
+
+  const std::uint64_t target_image_estimate =
+      image_memory_bytes(loaded->image).value_or(0);
+  auto memory_plan = plan_process_memory(
+      *loaded, target_image_estimate, command_line.memory_limit_mib);
+  if (!memory_plan) {
+    return emit_failure(memory_plan.error(), command_line.json, logger);
+  }
+
+  std::optional<jpegtool::JpegImage> transformed_storage;
+  const jpegtool::JpegImage* transformed_image = &loaded->image;
+  if (direction_plan.has_value()) {
+    auto transformed =
+        jpegtool::apply_direction_transform(loaded->image, *direction_plan);
+    if (!transformed) {
+      return emit_failure(
+          failure(static_cast<ExitCode>(direction_error_exit_code(
+                      transformed.error().code)),
+                  "process", transformed.error().message),
+          command_line.json, logger);
+    }
+    transformed_storage.emplace(std::move(*transformed));
+    transformed_image = &*transformed_storage;
+  }
+
+  const std::filesystem::path output_path =
+      command_line.output_path.has_value()
+          ? path_from_utf8(*command_line.output_path)
+          : automatic_output_path(
+                captured->path, command_line,
+                direction_plan.has_value()
+                    ? direction_plan->transform
+                    : jpegtool::DirectionTransform::identity,
+                direction_requested);
+
+  const jpegtool::MetadataTransformRequest metadata_request{
+      .direction = direction_plan.has_value()
+                       ? direction_plan->transform
+                       : jpegtool::DirectionTransform::identity,
+      .normalize_orientation = direction_requested,
+  };
+  const jpegtool::JpegWriteOptions write_options{
+      .scan_mode = scan_mode(command_line.encoding),
+  };
+  const jpegtool::PublishOptions publish_options{
+      .verify = command_line.verify,
+      .overwrite = command_line.overwrite,
+      .preserve_timestamps = command_line.preserve_timestamps,
+      .memory_limit_mib = command_line.memory_limit_mib,
+  };
+
+  if (logger) {
+    logger->debug("Input: {}", path_to_utf8(loaded->path));
+    for (const std::string& operation : operation_names(command_line.operations)) {
+      logger->debug("Direction operation: {}", operation);
+    }
+    if (command_line.auto_orient) {
+      logger->debug("Applying the stored EXIF orientation.");
+    }
+    logger->debug("Estimated processing peak: {} bytes.",
+                  memory_plan->peak_memory_bytes);
+  }
+
+  auto published = jpegtool::write_and_publish_jpeg(
+      *captured, output_path, loaded->image, *transformed_image,
+      metadata_request, write_options, publish_options);
+  if (!published) {
+    return emit_failure(
+        CliFailure{publish_error_exit_code(published.error().code), "process",
+                   published.error().message},
+        command_line.json, logger);
+  }
+
+  const auto orientation =
+      jpegtool::read_exif_orientation_metadata(*transformed_image);
+  const std::uint16_t output_orientation =
+      direction_requested ? 1 : (orientation ? orientation->orientation : 1);
+  const std::int64_t input_size =
+      static_cast<std::int64_t>(loaded->bytes.size());
+  const std::int64_t output_size =
+      static_cast<std::int64_t>(published->bytes_written);
+  ProcessReport report{
+      .input = path_to_utf8(loaded->path),
+      .output = path_to_utf8(published->output_path),
+      .input_size = {loaded->image.info.width, loaded->image.info.height},
+      .output_size = {transformed_image->info.width,
+                      transformed_image->info.height},
+      .input_bytes = loaded->bytes.size(),
+      .output_bytes = published->bytes_written,
+      .size_change_bytes = output_size - input_size,
+      .input_sampling = sampling_name(loaded->image.info.sampling),
+      .output_sampling = sampling_name(transformed_image->info.sampling),
+      .encoding = output_encoding_name(command_line, loaded->image),
+      .optimized = command_line.optimize,
+      .auto_orient = command_line.auto_orient,
+      .operations = operation_names(command_line.operations),
+      .direction_transform =
+          direction_plan.has_value()
+              ? transform_name(direction_plan->transform)
+              : "identity",
+      .input_orientation =
+          jpegtool::read_exif_orientation_metadata(loaded->image)
+              .value_or(jpegtool::ExifOrientationMetadata{})
+              .orientation,
+      .output_orientation = output_orientation,
+      .verification =
+          published->verification == jpegtool::PublishVerification::verified
+              ? "verified"
+              : "skipped",
+      .y_differing_coefficients =
+          published->verification == jpegtool::PublishVerification::verified
+              ? std::optional<std::uint64_t>(0)
+              : std::nullopt,
+      .estimated_memory_bytes = memory_plan->peak_memory_bytes,
+      .memory_limit_bytes = memory_plan->memory_limit_bytes,
+      .warnings = published->warnings,
+  };
+  if (logger) {
+    logger->info("Published {} ({} bytes; verification {}).",
+                 report.output, report.output_bytes, report.verification);
+    for (const std::string& warning : report.warnings) {
+      logger->warn("{}", warning);
+    }
+  }
+
+  if (command_line.json) {
+    if (!write_json(report)) {
+      return emit_failure(
+          failure(ExitCode::encoding_or_verification, "process",
+                  "Unable to serialize the processing report as JSON."),
+          false, logger);
+    }
+    return static_cast<int>(ExitCode::success);
+  }
+
+  std::cout << "Wrote " << report.output << '\n'
+            << "Dimensions: " << report.input_size.width << " x "
+            << report.input_size.height << " -> " << report.output_size.width
+            << " x " << report.output_size.height << '\n'
+            << "Sampling: " << report.input_sampling << " -> "
+            << report.output_sampling << "; encoding: " << report.encoding
+            << '\n'
+            << "Operations: "
+            << (report.operations.empty() ? "none"
+                                          : join_strings(report.operations, ", "))
+            << "; composite transform: " << report.direction_transform << '\n'
+            << "EXIF orientation: " << report.input_orientation << " -> "
+            << report.output_orientation << '\n'
+            << "Size: " << report.input_bytes << " -> " << report.output_bytes
+            << " bytes (change " << report.size_change_bytes << ")\n"
+            << "Verification: " << report.verification << "; estimated memory: "
+            << report.estimated_memory_bytes << " bytes\n";
+  for (const std::string& warning : report.warnings) {
+    std::cout << "Warning: " << warning << '\n';
+  }
+  return static_cast<int>(ExitCode::success);
+}
+
+[[nodiscard]] int run_command(const std::vector<std::string>& arguments) {
+  CommandLine command_line;
   argparse::ArgumentParser program(
       "jpegtool", std::string{jpegtool::version()},
       argparse::default_arguments::none);
@@ -25,55 +1518,236 @@ int main(int argc, char* argv[]) {
       .help("Show the JPEGTool version and exit.");
   program.add_argument("--json")
       .flag()
-      .help("Write version information as JSON.");
+      .help("Write one machine-readable JSON report to standard output.");
   program.add_argument("--verbose")
       .flag()
-      .help("Enable diagnostic logging.");
+      .help("Write detailed diagnostics to standard error.");
+  program.add_argument("--log-file")
+      .metavar("PATH")
+      .help("Also write detailed diagnostics to this file.");
+  program.add_argument("input")
+      .metavar("JPEG")
+      .default_value(std::string{})
+      .nargs(0, 1)
+      .help("Input JPEG path.");
+  program.add_argument("--info")
+      .flag()
+      .help("Show JPEG information without creating an output file.");
+  program.add_argument("--compare")
+      .metavar("PATH")
+      .help("Compare the input JPEG with another JPEG.");
+  program.add_argument("-o", "--output")
+      .metavar("PATH")
+      .help("Output path. Defaults to a name derived from the requested operation.");
+  program.add_argument("--optimize")
+      .flag()
+      .help("Optimize the JPEG coding while preserving its coefficients.");
+  program.add_argument("--rotate")
+      .choices("90", "180", "270")
+      .append()
+      .action([&](const std::string& value) {
+        command_line.operations.push_back(parse_rotation(value));
+      })
+      .help("Rotate clockwise by 90, 180, or 270 degrees. May be repeated.");
+  program.add_argument("--flip")
+      .choices("horizontal", "vertical")
+      .append()
+      .action([&](const std::string& value) {
+        command_line.operations.push_back(
+            value == "horizontal"
+                ? jpegtool::DirectionTransform::flip_horizontal
+                : jpegtool::DirectionTransform::flip_vertical);
+      })
+      .help("Flip horizontally or vertically. May be repeated.");
+  program.add_argument("--transpose")
+      .default_value(false)
+      .implicit_value(true)
+      .nargs(0)
+      .append()
+      .action([&](const std::string&) {
+        command_line.operations.push_back(
+            jpegtool::DirectionTransform::transpose);
+      })
+      .help("Transpose across the main diagonal.");
+  program.add_argument("--transverse")
+      .default_value(false)
+      .implicit_value(true)
+      .nargs(0)
+      .append()
+      .action([&](const std::string&) {
+        command_line.operations.push_back(
+            jpegtool::DirectionTransform::transverse);
+      })
+      .help("Transpose across the anti-diagonal.");
+  program.add_argument("--auto-orient")
+      .flag()
+      .action([&](const std::string&) { command_line.auto_orient = true; })
+      .help("Apply the input EXIF display orientation to the coefficients.");
+  program.add_argument("--orientation")
+      .default_value(std::string{"display"})
+      .choices("display", "stored")
+      .store_into(command_line.orientation)
+      .help("Use displayed or stored orientation as the direction reference.");
+  program.add_argument("--encoding")
+      .default_value(std::string{"preserve"})
+      .choices("preserve", "sequential", "progressive")
+      .store_into(command_line.encoding)
+      .help("Preserve the input scan type or select sequential/progressive.");
+  program.add_argument("--overwrite")
+      .flag()
+      .help("Replace an existing output after validation.");
+  program.add_argument("--preserve-timestamps")
+      .flag()
+      .help("Preserve the input file creation and modification times.");
+  program.add_argument("--memory-limit")
+      .metavar("MIB")
+      .store_into(command_line.memory_limit_mib.emplace())
+      .help("Set a positive memory limit in MiB.");
+  program.add_argument("--verify")
+      .flag()
+      .help("Verify the staged output before publishing (the default).");
+  program.add_argument("--no-verify")
+      .flag()
+      .help("Skip staged-file readback verification.");
 
-  try {
-    program.parse_args(argc, argv);
-  } catch (const std::exception& error) {
-    spdlog::error("{}", error.what());
-    std::cerr << program;
-    return 2;
-  }
-
-  if (program.get<bool>("--help")) {
+  if (arguments.size() == 1) {
     std::cout << program;
-    return 0;
+    return static_cast<int>(ExitCode::success);
+  }
+  try {
+    program.parse_args(arguments);
+  } catch (const std::exception& error) {
+    std::cerr << "error: " << error.what() << "\n\n" << program;
+    return static_cast<int>(ExitCode::invalid_arguments);
   }
 
-  if (program.get<bool>("--verbose")) {
-    spdlog::set_level(spdlog::level::debug);
-    spdlog::debug("Verbose diagnostics enabled.");
+  command_line.help = program.get<bool>("--help");
+  command_line.version = program.get<bool>("--version");
+  if (command_line.help) {
+    std::cout << program;
+    return static_cast<int>(ExitCode::success);
   }
-
-  if (program.get<bool>("--version")) {
+  if (command_line.version) {
     if (!program.get<bool>("--json")) {
       std::cout << "JPEGTool " << jpegtool::version() << '\n';
-      return 0;
+      return static_cast<int>(ExitCode::success);
     }
-
     const VersionReport report{
-        .application = "JPEGTool",
         .version = std::string{jpegtool::version()},
     };
-    std::string json;
-    const auto error = glz::write_json(report, json);
-    if (error) {
-      spdlog::error("Failed to serialize version information as JSON.");
-      return 6;
+    if (!write_json(report)) {
+      std::cerr << "error: unable to serialize version information as JSON\n";
+      return static_cast<int>(ExitCode::encoding_or_verification);
     }
-
-    std::cout << json << '\n';
-    return 0;
+    return static_cast<int>(ExitCode::success);
   }
 
-  if (argc == 1) {
-    std::cout << program;
-    return 0;
+  command_line.input = program.get<std::string>("input");
+  if (command_line.input.empty()) {
+    std::cerr << "error: an input JPEG path is required.\n\n" << program;
+    return static_cast<int>(ExitCode::invalid_arguments);
+  }
+  command_line.info = program.get<bool>("--info");
+  command_line.json = program.get<bool>("--json");
+  command_line.verbose = program.get<bool>("--verbose");
+  command_line.optimize = program.get<bool>("--optimize");
+  command_line.overwrite = program.get<bool>("--overwrite");
+  command_line.preserve_timestamps =
+      program.get<bool>("--preserve-timestamps");
+  command_line.verify_used = program.is_used("--verify");
+  command_line.no_verify_used = program.is_used("--no-verify");
+  command_line.verify = !command_line.no_verify_used;
+  command_line.encoding_used = program.is_used("--encoding");
+  command_line.orientation_used = program.is_used("--orientation");
+  command_line.output_used = program.is_used("--output");
+  command_line.orientation = program.get<std::string>("--orientation");
+  command_line.encoding = program.get<std::string>("--encoding");
+  if (program.is_used("--compare")) {
+    command_line.compare_path = program.get<std::string>("--compare");
+  }
+  if (command_line.output_used) {
+    command_line.output_path = program.get<std::string>("--output");
+  }
+  if (program.is_used("--log-file")) {
+    command_line.log_file = program.get<std::string>("--log-file");
+  }
+  if (program.is_used("--memory-limit")) {
+    if (*command_line.memory_limit_mib == 0) {
+      std::cerr << "error: --memory-limit must be a positive integer MiB value.\n";
+      return static_cast<int>(ExitCode::invalid_arguments);
+    }
+  } else {
+    command_line.memory_limit_mib.reset();
   }
 
-  spdlog::error("No command is available yet. See --help.");
-  return 2;
+  if (command_line.verify_used && command_line.no_verify_used) {
+    std::cerr << "error: --verify and --no-verify cannot be combined.\n";
+    return static_cast<int>(ExitCode::invalid_arguments);
+  }
+  if (const auto invalid = validate_mode(command_line); invalid.has_value()) {
+    return emit_failure(*invalid, command_line.json, nullptr);
+  }
+
+  std::optional<std::uint64_t> memory_limit_bytes;
+  if (command_line.memory_limit_mib.has_value()) {
+    auto converted =
+        jpegtool::memory_limit_bytes_from_mib(*command_line.memory_limit_mib);
+    if (!converted) {
+      return emit_failure(
+          failure(ExitCode::invalid_arguments, "arguments",
+                  std::string(converted.error().message)),
+          command_line.json, nullptr);
+    }
+    memory_limit_bytes = *converted;
+  }
+
+  std::optional<LoggingSession> logging;
+  try {
+    logging.emplace(command_line.verbose, command_line.log_file);
+  } catch (const std::exception& error) {
+    return emit_failure(
+        failure(ExitCode::file_or_resource, "logging",
+                "Unable to initialize logging: " + std::string(error.what())),
+        command_line.json, nullptr);
+  }
+  const auto logger = logging->logger();
+
+  try {
+    if (command_line.info) {
+      return run_info(command_line, memory_limit_bytes, logger);
+    }
+    if (command_line.compare_path.has_value()) {
+      return run_compare(command_line, memory_limit_bytes, logger);
+    }
+    return run_process(command_line, memory_limit_bytes, logger);
+  } catch (const std::bad_alloc&) {
+    return emit_failure(
+        failure(ExitCode::file_or_resource, "process",
+                "Not enough memory to process the JPEG."),
+        command_line.json, logger);
+  } catch (const std::exception& error) {
+    return emit_failure(
+        failure(ExitCode::file_or_resource, "process",
+                "JPEGTool failed: " + std::string(error.what())),
+        command_line.json, logger);
+  }
+}
+
+}  // namespace jpegtool::cli
+
+int wmain(int argc, wchar_t* argv[]) {
+  try {
+    std::vector<std::string> arguments;
+    arguments.reserve(static_cast<std::size_t>(argc));
+    for (int index = 0; index < argc; ++index) {
+      arguments.push_back(jpegtool::cli::wide_to_utf8(argv[index]));
+    }
+    return jpegtool::cli::run_command(arguments);
+  } catch (const std::exception& error) {
+    std::cerr << "error: " << error.what() << '\n';
+    return static_cast<int>(jpegtool::cli::ExitCode::invalid_arguments);
+  } catch (...) {
+    std::cerr << "error: JPEGTool failed with an unknown error\n";
+    return static_cast<int>(jpegtool::cli::ExitCode::file_or_resource);
+  }
 }
