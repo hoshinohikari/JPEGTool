@@ -96,6 +96,43 @@ struct CommandLine {
   bool filter_experiment{};
 };
 
+class ScopedStageTimer {
+ public:
+  ScopedStageTimer(const std::shared_ptr<spdlog::logger>& logger,
+                   std::string_view stage)
+      : logger_(logger),
+        stage_(stage),
+        started_(std::chrono::steady_clock::now()) {}
+
+  ScopedStageTimer(const ScopedStageTimer&) = delete;
+  ScopedStageTimer& operator=(const ScopedStageTimer&) = delete;
+
+  ~ScopedStageTimer() { finish(); }
+
+  void finish() noexcept {
+    if (finished_) {
+      return;
+    }
+    finished_ = true;
+    if (!logger_) {
+      return;
+    }
+    const auto elapsed = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - started_)
+                             .count();
+    try {
+      logger_->info("Stage timing: {} = {:.3f} ms", stage_, elapsed);
+    } catch (...) {
+    }
+  }
+
+ private:
+  std::shared_ptr<spdlog::logger> logger_;
+  std::string_view stage_;
+  std::chrono::steady_clock::time_point started_;
+  bool finished_{};
+};
+
 struct VersionReport {
   std::string application{"JPEGTool"};
   std::string version;
@@ -1510,8 +1547,10 @@ read_published_jpeg_bytes(
     const CommandLine& command_line,
     const std::optional<std::uint64_t>& memory_limit_bytes,
     const std::shared_ptr<spdlog::logger>& logger) {
+  ScopedStageTimer total_timer(logger, "process_total_after_cli_validation");
   const std::filesystem::path requested_input =
       path_from_utf8(command_line.input);
+  ScopedStageTimer capture_timer(logger, "input_snapshot");
   auto captured = jpegtool::capture_publish_input(requested_input);
   if (!captured) {
     return emit_failure(
@@ -1519,12 +1558,15 @@ read_published_jpeg_bytes(
                    captured.error().message},
         command_line.json, logger);
   }
+  capture_timer.finish();
 
+  ScopedStageTimer coefficient_read_timer(logger, "jpeg_coefficient_read");
   auto loaded =
       load_jpeg(captured->path, memory_limit_bytes, 0, "process");
   if (!loaded) {
     return emit_failure(loaded.error(), command_line.json, logger);
   }
+  coefficient_read_timer.finish();
   if (command_line.subsampling_used &&
       loaded->image.info.sampling != jpegtool::JpegSampling::yuv444) {
     return emit_failure(
@@ -1545,6 +1587,7 @@ read_published_jpeg_bytes(
 
   std::optional<jpegtool::DirectionTransformPlan> direction_plan;
   if (direction_requested) {
+    ScopedStageTimer direction_plan_timer(logger, "direction_plan");
     auto planned =
         jpegtool::plan_direction_transform(loaded->image, direction_request);
     if (!planned) {
@@ -1588,6 +1631,7 @@ read_published_jpeg_bytes(
   std::optional<jpegtool::JpegImage> transformed_storage;
   const jpegtool::JpegImage* transformed_image = &loaded->image;
   if (direction_plan.has_value()) {
+    ScopedStageTimer transform_timer(logger, "direction_transform");
     auto transformed =
         jpegtool::apply_direction_transform(loaded->image, *direction_plan);
     if (!transformed) {
@@ -1630,6 +1674,7 @@ read_published_jpeg_bytes(
             "Auto chroma uses provisional sample-error increment T=1.0; calibration is pending ticket 17.");
       }
 
+      ScopedStageTimer basis_timer(logger, "chroma_idct_filter_dct_basis");
       auto basis =
           jpegtool::make_chroma_quantization_basis(*transformed_image, filter);
       if (!basis) {
@@ -1642,6 +1687,7 @@ read_published_jpeg_bytes(
             failure(code, "process", basis.error().message),
             command_line.json, logger);
       }
+      basis_timer.finish();
       auto_chroma_basis.emplace(std::move(*basis));
 
       std::array<jpegtool::JpegQuantizationTable, 2> source_chroma_tables;
@@ -1669,6 +1715,8 @@ read_published_jpeg_bytes(
           .sample_error_increment_limit =
               kProvisionalSampleErrorIncrementLimit,
       };
+      ScopedStageTimer candidate_search_timer(
+          logger, "chroma_candidate_search_and_error_metrics");
       auto candidate_search = jpegtool::search_chroma_candidates(
           *auto_chroma_basis, source_chroma_tables, search_limits);
       if (!candidate_search) {
@@ -1681,6 +1729,7 @@ read_published_jpeg_bytes(
             failure(code, "process", candidate_search.error().message),
             command_line.json, logger);
       }
+      candidate_search_timer.finish();
       if (logger) {
         constexpr std::array<std::string_view, 2> component_names{"Cb", "Cr"};
         for (std::size_t component_index = 0; component_index < 2;
@@ -1776,6 +1825,7 @@ read_published_jpeg_bytes(
         metadata_prepared.emplace(std::move(*prepared));
       }
 
+      ScopedStageTimer trial_encode_timer(logger, "chroma_trial_encoding_total");
       auto_chroma_trials.reserve(trial_plan->size());
       for (const std::size_t pair_index : *trial_plan) {
         auto candidate_image = jpegtool::make_auto_chroma_candidate_image(
@@ -1801,6 +1851,7 @@ read_published_jpeg_bytes(
             .encoded_bytes = *byte_count,
         });
       }
+      trial_encode_timer.finish();
 
       auto selection = jpegtool::select_auto_chroma_candidate(
           auto_chroma_pairs, auto_chroma_trials);
@@ -1835,6 +1886,8 @@ read_published_jpeg_bytes(
       chroma_storage.emplace(std::move(*final_candidate));
       process_image = &*chroma_storage;
     } else {
+      ScopedStageTimer fixed_chroma_timer(logger,
+                                          "fixed_chroma_idct_filter_dct_quantize");
       auto converted = jpegtool::downsample_chroma_to_420(
           *transformed_image,
           {.filter = filter,
@@ -1852,6 +1905,7 @@ read_published_jpeg_bytes(
             failure(code, "process", converted.error().message),
             command_line.json, logger);
       }
+      fixed_chroma_timer.finish();
       chroma_storage.emplace(std::move(*converted));
       process_image = &*chroma_storage;
     }
@@ -1931,6 +1985,8 @@ read_published_jpeg_bytes(
                   memory_plan->peak_memory_bytes);
   }
 
+  ScopedStageTimer final_encode_verify_timer(
+      logger, "final_encode_readback_verify_and_publish");
   auto published = jpegtool::write_and_publish_jpeg(
       *captured, output_path, loaded->image, *process_image,
       metadata_request, write_options, publish_options,
@@ -1941,6 +1997,7 @@ read_published_jpeg_bytes(
                    published.error().message},
         command_line.json, logger);
   }
+  final_encode_verify_timer.finish();
 
   std::optional<jpegtool::QualityAnalysisReport> quality_analysis;
   std::optional<std::string> quality_analysis_error;
