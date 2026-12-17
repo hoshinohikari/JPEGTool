@@ -261,6 +261,8 @@ struct ProcessReport {
   std::uint32_t final_encodes{1};
   std::optional<std::uint64_t> chroma_q100_bytes;
   std::optional<std::uint64_t> chroma_minimum_measured_bytes;
+  std::optional<double> chroma_rmse_slack;
+  std::optional<double> chroma_block_max_slack;
   std::optional<double> chroma_sample_error_increment_limit;
   std::optional<std::uint8_t>
       chroma_sample_error_increment_calibration_ticket;
@@ -1547,6 +1549,9 @@ read_published_jpeg_bytes(
     const CommandLine& command_line,
     const std::optional<std::uint64_t>& memory_limit_bytes,
     const std::shared_ptr<spdlog::logger>& logger) {
+  constexpr double kAutoChromaRmseSlack = 0.25;
+  constexpr double kAutoChromaBlockMaxSlack = 2.0;
+  constexpr double kAutoChromaSampleErrorIncrementLimit = 3.0;
   ScopedStageTimer total_timer(logger, "process_total_after_cli_validation");
   const std::filesystem::path requested_input =
       path_from_utf8(command_line.input);
@@ -1668,10 +1673,11 @@ read_published_jpeg_bytes(
         command_line.chroma_filter == "box" ? jpegtool::ChromaFilter::box
                                               : jpegtool::ChromaFilter::lanczos3;
     if (auto_chroma) {
-      constexpr double kProvisionalSampleErrorIncrementLimit = 1.0;
       if (logger) {
-        logger->warn(
-            "Auto chroma uses provisional sample-error increment T=1.0; calibration is pending ticket 17.");
+        logger->debug(
+            "Auto chroma calibrated quality limits: RMSE slack {}, block maximum error increment {}, sample increment T={}.",
+            kAutoChromaRmseSlack, kAutoChromaBlockMaxSlack,
+            kAutoChromaSampleErrorIncrementLimit);
       }
 
       ScopedStageTimer basis_timer(logger, "chroma_idct_filter_dct_basis");
@@ -1710,10 +1716,10 @@ read_published_jpeg_bytes(
       }
 
       const jpegtool::ChromaCandidateSearchLimits search_limits{
-          .rmse_slack = 0.25,
-          .block_max_slack = 1.0,
+          .rmse_slack = kAutoChromaRmseSlack,
+          .block_max_slack = kAutoChromaBlockMaxSlack,
           .sample_error_increment_limit =
-              kProvisionalSampleErrorIncrementLimit,
+              kAutoChromaSampleErrorIncrementLimit,
       };
       ScopedStageTimer candidate_search_timer(
           logger, "chroma_candidate_search_and_error_metrics");
@@ -1744,17 +1750,19 @@ read_published_jpeg_bytes(
             std::string reason = candidate.qualifies ? "qualifies" : "rejected:";
             if (!candidate.qualifies) {
               bool has_reason = false;
-              if (candidate.metrics.rmse > candidate.metrics.q100_rmse + 0.25) {
+              if (candidate.metrics.rmse >
+                  candidate.metrics.q100_rmse + kAutoChromaRmseSlack) {
                 reason += " RMSE exceeds Q100 + 0.25;";
                 has_reason = true;
               }
-              if (candidate.metrics.maximum_block_error_increment > 1.0) {
-                reason += " block maximum error increment exceeds 1.0;";
+              if (candidate.metrics.maximum_block_error_increment >
+                  kAutoChromaBlockMaxSlack) {
+                reason += " block maximum error increment exceeds 2.0;";
                 has_reason = true;
               }
               if (candidate.metrics.maximum_sample_error_increment >
-                  kProvisionalSampleErrorIncrementLimit) {
-                reason += " sample error increment exceeds provisional T=1.0 (ticket 17 pending);";
+                  kAutoChromaSampleErrorIncrementLimit) {
+                reason += " sample error increment exceeds calibrated T=3.0 (ticket 17);";
                 has_reason = true;
               }
               if (!has_reason) {
@@ -2254,8 +2262,16 @@ read_published_jpeg_bytes(
               ? std::optional<std::uint64_t>{
                     auto_chroma_selection->minimum_measured_bytes}
               : std::nullopt,
+      .chroma_rmse_slack =
+          auto_chroma ? std::optional<double>{kAutoChromaRmseSlack}
+                      : std::nullopt,
+      .chroma_block_max_slack =
+          auto_chroma ? std::optional<double>{kAutoChromaBlockMaxSlack}
+                      : std::nullopt,
       .chroma_sample_error_increment_limit =
-          auto_chroma ? std::optional<double>{1.0} : std::nullopt,
+          auto_chroma
+              ? std::optional<double>{kAutoChromaSampleErrorIncrementLimit}
+              : std::nullopt,
       .chroma_sample_error_increment_calibration_ticket =
           auto_chroma ? std::optional<std::uint8_t>{17} : std::nullopt,
       .encoding = output_encoding_name(command_line, loaded->image),
@@ -2328,9 +2344,13 @@ read_published_jpeg_bytes(
                 << report.chroma_candidate_pairs << "; count-only trials "
                 << report.chroma_trial_encodes << "; final encodes "
                 << report.final_encodes << '\n'
-                << "Provisional sample-error increment T: "
+                << "Auto quality limits: RMSE slack "
+                << *report.chroma_rmse_slack
+                << "; block maximum error increment "
+                << *report.chroma_block_max_slack
+                << "; sample-error increment T "
                 << *report.chroma_sample_error_increment_limit
-                << " (calibration pending ticket "
+                << " (calibrated in ticket "
                 << static_cast<unsigned>(
                        *report.chroma_sample_error_increment_calibration_ticket)
                 << ")\n";
