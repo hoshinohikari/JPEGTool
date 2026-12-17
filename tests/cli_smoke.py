@@ -16,7 +16,8 @@ def run(binary, *arguments):
     )
 
 
-def make_fixture(cjpeg, directory, width=32, height=32):
+def make_fixture(cjpeg, directory, width=32, height=32,
+                 sampling="2x2,1x1,1x1", quality=90):
     ppm = directory / f"fixture-{width}x{height}.ppm"
     jpeg = directory / f"fixture-{width}x{height}.jpg"
     pixels = bytearray()
@@ -27,7 +28,7 @@ def make_fixture(cjpeg, directory, width=32, height=32):
                            (x * 13 + y * 17) % 256))
     ppm.write_bytes(f"P6\n{width} {height}\n255\n".encode("ascii") + pixels)
     generated = subprocess.run(
-        [str(cjpeg), "-quality", "90", "-sample", "2x2,1x1,1x1",
+        [str(cjpeg), "-quality", str(quality), "-sample", sampling,
          "-outfile", str(jpeg), str(ppm)],
         check=False,
         capture_output=True,
@@ -51,6 +52,59 @@ def add_exif_orientation(source, target, orientation):
     data = source.read_bytes()
     assert data[:2] == b"\xff\xd8"
     target.write_bytes(data[:2] + segment + data[2:])
+
+
+def add_exif_ycbcr_positioning(source, target, positioning):
+    tiff = (
+        b"II*\x00\x08\x00\x00\x00"
+        + b"\x01\x00"
+        + b"\x13\x02\x03\x00\x01\x00\x00\x00"
+        + int(positioning).to_bytes(2, "little")
+        + b"\x00\x00"
+        + b"\x00\x00\x00\x00"
+    )
+    payload = b"Exif\x00\x00" + tiff
+    segment = b"\xff\xe1" + (len(payload) + 2).to_bytes(2, "big") + payload
+    data = source.read_bytes()
+    assert data[:2] == b"\xff\xd8"
+    target.write_bytes(data[:2] + segment + data[2:])
+
+
+def read_exif_ycbcr_positioning(path):
+    data = path.read_bytes()
+    if data[:2] != b"\xff\xd8":
+        return None
+    offset = 2
+    while offset + 4 <= len(data):
+        if data[offset] != 0xFF:
+            return None
+        marker = data[offset + 1]
+        if marker == 0xDA:
+            return None
+        length = int.from_bytes(data[offset + 2:offset + 4], "big")
+        payload_start = offset + 4
+        payload_end = offset + 2 + length
+        if payload_end > len(data):
+            return None
+        payload = data[payload_start:payload_end]
+        if marker == 0xE1 and payload.startswith(b"Exif\x00\x00"):
+            tiff = payload[6:]
+            if tiff[:2] != b"II":
+                return None
+            ifd_offset = int.from_bytes(tiff[4:8], "little")
+            if ifd_offset + 2 > len(tiff):
+                return None
+            entry_count = int.from_bytes(tiff[ifd_offset:ifd_offset + 2],
+                                         "little")
+            for index in range(entry_count):
+                entry = tiff[ifd_offset + 2 + index * 12:
+                             ifd_offset + 14 + index * 12]
+                if len(entry) != 12:
+                    return None
+                if int.from_bytes(entry[:2], "little") == 0x0213:
+                    return int.from_bytes(entry[8:10], "little")
+        offset = payload_end
+    return None
 
 
 def assert_zero_differences(report):
@@ -83,6 +137,9 @@ def main():
     assert "--info" in help_result.stdout, help_result.stdout
     assert "--compare" in help_result.stdout, help_result.stdout
     assert "--log-file" in help_result.stdout, help_result.stdout
+    assert "--subsampling" in help_result.stdout, help_result.stdout
+    assert "--filter" in help_result.stdout, help_result.stdout
+    assert "--chroma-quality" in help_result.stdout, help_result.stdout
 
     with tempfile.TemporaryDirectory(prefix="jpegtool cli ") as temporary:
         root = pathlib.Path(temporary)
@@ -224,6 +281,129 @@ def main():
         assert misaligned.returncode == 4, (misaligned.returncode,
                                             misaligned.stderr)
         assert not (root / "should-not-exist.jpg").exists()
+
+        odd_444 = make_fixture(cjpeg, root, width=17, height=15,
+                               sampling="1x1,1x1,1x1")
+        box_path = root / "box 420 output.jpg"
+        box_result = run(binary, odd_444, "--subsampling", "420", "--filter",
+                         "box", "--chroma-quality", "100", "-o", box_path,
+                         "--json")
+        assert box_result.returncode == 0, box_result.stderr
+        box_report = json.loads(box_result.stdout)
+        assert box_report["input_sampling"] == "444", box_report
+        assert box_report["output_sampling"] == "420", box_report
+        assert box_report["input_size"] == {"width": 17, "height": 15}
+        assert box_report["output_size"] == {"width": 17, "height": 15}
+        assert box_report["chroma_filter"] == "box", box_report
+        assert box_report["chroma_quality"] == 100, box_report
+        assert box_report["verification"] == "verified", box_report
+        assert box_path.is_file()
+        assert read_exif_ycbcr_positioning(box_path) is None
+
+        box_info = run(binary, box_path, "--info", "--json")
+        assert box_info.returncode == 0, box_info.stderr
+        box_info_report = json.loads(box_info.stdout)
+        assert box_info_report["sampling"] == "420", box_info_report
+        assert box_info_report["stored_size"] == {"width": 17, "height": 15}
+        assert box_info_report["components"][1]["sample_width"] == 9
+        assert box_info_report["components"][1]["sample_height"] == 8
+
+        default_420 = run(binary, odd_444, "--subsampling", "420", "--filter",
+                          "box", "--chroma-quality", "100", "--json")
+        assert default_420.returncode == 0, default_420.stderr
+        default_420_report = json.loads(default_420.stdout)
+        assert pathlib.Path(default_420_report["output"]).name == \
+            odd_444.stem + "_420" + odd_444.suffix
+
+        y_compare = run(binary, odd_444, "--compare", box_path, "--json")
+        assert y_compare.returncode == 0, y_compare.stderr
+        y_report = json.loads(y_compare.stdout)
+        assert y_report["image_dimensions_match"], y_report
+        assert y_report["components"][0]["differing_coefficient_count"] == 0
+        assert y_report["components"][0]["quantization_table"][
+            "differing_entry_count"] == 0
+
+        positioned_source = root / "positioned 444.jpg"
+        add_exif_ycbcr_positioning(odd_444, positioned_source, 2)
+        assert read_exif_ycbcr_positioning(positioned_source) == 2
+        positioned_output = root / "positioned 420.jpg"
+        positioned_result = run(binary, positioned_source, "--subsampling",
+                                "420", "--filter", "box", "--chroma-quality",
+                                "100", "-o", positioned_output, "--json")
+        assert positioned_result.returncode == 0, positioned_result.stderr
+        assert read_exif_ycbcr_positioning(positioned_output) == 1
+
+        lanczos_path = root / "lanczos 420 output.jpg"
+        lanczos_result = run(binary, odd_444, "--subsampling", "420",
+                             "--chroma-quality", "98", "-o", lanczos_path,
+                             "--json")
+        assert lanczos_result.returncode == 0, lanczos_result.stderr
+        lanczos_report = json.loads(lanczos_result.stdout)
+        assert lanczos_report["chroma_filter"] == "lanczos3", lanczos_report
+        assert lanczos_report["chroma_quality"] == 98, lanczos_report
+
+        quality77_444 = make_fixture(cjpeg, root, width=17, height=15,
+                                     sampling="1x1,1x1,1x1", quality=77)
+        quality77_output = root / "quality 77 output.jpg"
+        quality77_result = run(binary, quality77_444, "--subsampling", "420",
+                               "--filter", "box", "--chroma-quality", "77",
+                               "-o", quality77_output, "--json")
+        assert quality77_result.returncode == 0, quality77_result.stderr
+        quality77_info = run(binary, quality77_output, "--info", "--json")
+        assert quality77_info.returncode == 0, quality77_info.stderr
+        quality77_tables = json.loads(quality77_info.stdout)["components"]
+        quality77_source_info = run(binary, quality77_444, "--info", "--json")
+        assert quality77_source_info.returncode == 0, quality77_source_info.stderr
+        source_tables = json.loads(quality77_source_info.stdout)["components"]
+        assert quality77_tables[1]["quantization_table"] == \
+            source_tables[1]["quantization_table"]
+
+        auto_path = root / "auto quality should fail.jpg"
+        auto_quality = run(binary, odd_444, "--subsampling", "420", "-o",
+                            auto_path, "--json")
+        assert auto_quality.returncode == 3, auto_quality.stderr
+        assert "Automatic chroma quality selection is not implemented" in \
+            json.loads(auto_quality.stdout)["message"]
+        assert not auto_path.exists()
+
+        second_downsample = run(binary, source, "--subsampling", "420",
+                                "--chroma-quality", "100", "--json")
+        assert second_downsample.returncode == 2, second_downsample.stderr
+        assert "already 4:2:0" in json.loads(second_downsample.stdout)["message"]
+
+        invalid_quality = run(binary, odd_444, "--subsampling", "420",
+                               "--chroma-quality", "101", "--json")
+        assert invalid_quality.returncode == 2, invalid_quality.stderr
+        assert "from 1 to 100" in json.loads(invalid_quality.stdout)["message"]
+
+        fixed_without_sampling = run(binary, odd_444, "--chroma-quality", "98",
+                                     "--json")
+        assert fixed_without_sampling.returncode == 2, fixed_without_sampling.stderr
+
+        combined_444 = make_fixture(cjpeg, root, width=32, height=24,
+                                    sampling="1x1,1x1,1x1")
+        rotated_path = root / "rotated 444.jpg"
+        rotated = run(binary, combined_444, "--rotate", "90", "-o",
+                       rotated_path, "--json")
+        assert rotated.returncode == 0, rotated.stderr
+
+        two_step_path = root / "two step 420.jpg"
+        two_step = run(binary, rotated_path, "--subsampling", "420",
+                       "--filter", "box", "--chroma-quality", "100", "-o",
+                       two_step_path, "--json")
+        assert two_step.returncode == 0, two_step.stderr
+
+        combined_path = root / "combined 420.jpg"
+        combined = run(binary, combined_444, "--rotate", "90", "--subsampling",
+                        "420", "--filter", "box", "--chroma-quality", "100",
+                        "-o", combined_path, "--json")
+        assert combined.returncode == 0, combined.stderr
+        combined_report = json.loads(combined.stdout)
+        assert combined_report["direction_transform"] == "rotate_90"
+        equivalent = run(binary, two_step_path, "--compare", combined_path,
+                          "--json")
+        assert equivalent.returncode == 0, equivalent.stderr
+        assert_zero_differences(json.loads(equivalent.stdout))
 
         broken = image_directory / "broken.jpg"
         broken.write_bytes(b"not a jpeg")
