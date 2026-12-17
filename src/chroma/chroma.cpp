@@ -344,7 +344,7 @@ make_horizontal_row(const JpegComponent& component,
 
 [[nodiscard]] std::expected<void, ChromaConversionError> convert_component(
     const JpegComponent& source, const JpegQuantizationTable& source_table,
-    JpegComponent& destination, const JpegQuantizationTable& output_table,
+    ChromaComponentQuantizationBasis& destination,
     ChromaFilter filter) {
   const std::uint32_t target_width = destination.sample_width;
   const std::uint32_t target_height = destination.sample_height;
@@ -445,31 +445,23 @@ make_horizontal_row(const JpegComponent& component,
 
       const std::size_t output_block_index =
           static_cast<std::size_t>(block_y) * output_block_columns + block_x;
-      JpegBlock& output_block = destination.blocks[output_block_index];
+      ChromaDctBlock& output_block =
+          destination.unquantized_blocks[output_block_index];
       for (std::size_t frequency_v = 0; frequency_v < kBlockSize;
            ++frequency_v) {
         for (std::size_t frequency_u = 0; frequency_u < kBlockSize;
              ++frequency_u) {
-          double coefficient = dct_coefficients(
+          const double coefficient = dct_coefficients(
               static_cast<Eigen::Index>(frequency_v),
               static_cast<Eigen::Index>(frequency_u));
           const std::size_t coefficient_index =
               frequency_v * kBlockSize + frequency_u;
-          coefficient /= static_cast<double>(output_table.values[coefficient_index]);
-          const auto quantized = round_half_away_from_zero(coefficient);
-          if (!quantized) {
+          if (!std::isfinite(coefficient)) {
             return std::unexpected(error(
-                ChromaConversionErrorCode::coefficient_overflow,
-                "A transformed chroma coefficient is outside the supported integer range."));
+                ChromaConversionErrorCode::numeric_failure,
+                "The transformed chroma basis contains a non-finite coefficient."));
           }
-          if (*quantized < std::numeric_limits<std::int16_t>::min() ||
-              *quantized > std::numeric_limits<std::int16_t>::max()) {
-            return std::unexpected(error(
-                ChromaConversionErrorCode::coefficient_overflow,
-                "A transformed chroma coefficient exceeds the JPEG coefficient range."));
-          }
-          output_block[coefficient_index] =
-              static_cast<std::int16_t>(*quantized);
+          output_block[coefficient_index] = coefficient;
         }
       }
     }
@@ -495,6 +487,12 @@ std::expected<std::int64_t, ChromaConversionError> round_half_away_from_zero(
   }
   const auto rounded = static_cast<std::int64_t>(magnitude);
   return std::signbit(value) ? -rounded : rounded;
+}
+
+std::expected<JpegQuantizationTable, ChromaConversionError>
+standard_chroma_quantization_table(std::uint8_t quality,
+                                   std::uint8_t table_id) {
+  return standard_chroma_table(quality, table_id);
 }
 
 std::expected<std::uint64_t, ChromaConversionError>
@@ -524,6 +522,160 @@ chroma_workspace_memory_bytes(std::uint32_t source_width,
   return bytes;
 }
 
+std::expected<std::uint64_t, ChromaConversionError>
+chroma_quantization_basis_memory_bytes(std::uint32_t source_width,
+                                       std::uint32_t source_height) {
+  if (source_width == 0 || source_height == 0) {
+    return std::unexpected(error(ChromaConversionErrorCode::invalid_image,
+                                 "A positive image size is required for the chroma basis estimate."));
+  }
+  const std::uint64_t target_width = ceil_half(source_width);
+  const std::uint64_t target_height = ceil_half(source_height);
+  const std::uint64_t blocks =
+      block_count(ceil_blocks(static_cast<std::uint32_t>(target_width)),
+                  ceil_blocks(static_cast<std::uint32_t>(target_height)));
+  std::uint64_t coefficient_count = 0;
+  if (multiply_overflow(blocks, 2 * kBlockCoefficientCount,
+                        coefficient_count)) {
+    return std::unexpected(error(
+        ChromaConversionErrorCode::numeric_failure,
+        "Chroma quantization basis estimate overflowed."));
+  }
+  std::uint64_t bytes = 0;
+  if (multiply_overflow(coefficient_count, sizeof(double), bytes)) {
+    return std::unexpected(error(
+        ChromaConversionErrorCode::numeric_failure,
+        "Chroma quantization basis estimate overflowed."));
+  }
+  return bytes;
+}
+
+std::expected<ChromaQuantizationBasis, ChromaConversionError>
+make_chroma_quantization_basis(const JpegImage& image, ChromaFilter filter) {
+  if (!is_supported_filter(filter)) {
+    return std::unexpected(error(ChromaConversionErrorCode::invalid_image,
+                                 "The requested chroma filter is unsupported."));
+  }
+  if (auto valid = validate_source(image); !valid) {
+    return std::unexpected(valid.error());
+  }
+
+  try {
+    ChromaQuantizationBasis basis;
+    const std::uint32_t target_width = ceil_half(image.info.width);
+    const std::uint32_t target_height = ceil_half(image.info.height);
+    for (std::size_t basis_index = 0; basis_index < basis.components.size();
+         ++basis_index) {
+      const std::size_t source_index = basis_index + 1;
+      const JpegComponent& source = image.components[source_index];
+      const JpegQuantizationTable& source_table =
+          *image.quantization_tables[source.quantization_table_id];
+      ChromaComponentQuantizationBasis& component =
+          basis.components[basis_index];
+      component.component_id = source.component_id;
+      component.sample_width = target_width;
+      component.sample_height = target_height;
+      component.block_columns = ceil_blocks(target_width);
+      component.block_rows = ceil_blocks(target_height);
+      const std::uint64_t target_blocks =
+          block_count(component.block_columns, component.block_rows);
+      if (target_blocks > static_cast<std::uint64_t>(
+                              component.unquantized_blocks.max_size())) {
+        return std::unexpected(error(
+            ChromaConversionErrorCode::allocation_failure,
+            "The target chroma quantization basis is too large."));
+      }
+      component.unquantized_blocks.resize(
+          static_cast<std::size_t>(target_blocks));
+      auto converted =
+          convert_component(source, source_table, component, filter);
+      if (!converted) {
+        return std::unexpected(converted.error());
+      }
+    }
+    return basis;
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(error(
+        ChromaConversionErrorCode::allocation_failure,
+        "Unable to allocate the chroma quantization basis."));
+  } catch (const std::length_error&) {
+    return std::unexpected(error(
+        ChromaConversionErrorCode::allocation_failure,
+        "The chroma quantization basis exceeds a supported allocation size."));
+  }
+}
+
+std::expected<JpegComponent, ChromaConversionError> quantize_chroma_basis(
+    const ChromaComponentQuantizationBasis& basis,
+    const JpegQuantizationTable& table) {
+  if (basis.sample_width == 0 || basis.sample_height == 0 ||
+      basis.block_columns != ceil_blocks(basis.sample_width) ||
+      basis.block_rows != ceil_blocks(basis.sample_height) ||
+      block_count(basis.block_columns, basis.block_rows) !=
+          basis.unquantized_blocks.size()) {
+    return std::unexpected(error(ChromaConversionErrorCode::invalid_image,
+                                 "The chroma quantization basis geometry is invalid."));
+  }
+  if (std::any_of(table.values.begin(), table.values.end(),
+                  [](std::uint16_t step) { return step == 0; })) {
+    return std::unexpected(error(
+        ChromaConversionErrorCode::invalid_image,
+        "A chroma quantization table must contain only positive entries."));
+  }
+  if (basis.unquantized_blocks.size() >
+      JpegComponent{}.blocks.max_size()) {
+    return std::unexpected(error(
+        ChromaConversionErrorCode::allocation_failure,
+        "The quantized chroma coefficient grid is too large."));
+  }
+
+  try {
+    JpegComponent output;
+    output.component_id = basis.component_id;
+    output.horizontal_sampling_factor = 1;
+    output.vertical_sampling_factor = 1;
+    output.quantization_table_id = table.id;
+    output.sample_width = basis.sample_width;
+    output.sample_height = basis.sample_height;
+    output.block_columns = basis.block_columns;
+    output.block_rows = basis.block_rows;
+    output.blocks.resize(basis.unquantized_blocks.size());
+    for (std::size_t block_index = 0;
+         block_index < basis.unquantized_blocks.size(); ++block_index) {
+      const ChromaDctBlock& unquantized =
+          basis.unquantized_blocks[block_index];
+      JpegBlock& quantized = output.blocks[block_index];
+      for (std::size_t coefficient_index = 0;
+           coefficient_index < kBlockCoefficientCount; ++coefficient_index) {
+        const double scaled = unquantized[coefficient_index] /
+                              static_cast<double>(table.values[coefficient_index]);
+        const auto rounded = round_half_away_from_zero(scaled);
+        if (!rounded) {
+          return std::unexpected(error(
+              ChromaConversionErrorCode::numeric_failure,
+              "A transformed chroma coefficient is outside the supported integer range."));
+        }
+        if (*rounded < std::numeric_limits<std::int16_t>::min() ||
+            *rounded > std::numeric_limits<std::int16_t>::max()) {
+          return std::unexpected(error(
+              ChromaConversionErrorCode::coefficient_overflow,
+              "A transformed chroma coefficient exceeds the JPEG coefficient range."));
+        }
+        quantized[coefficient_index] = static_cast<std::int16_t>(*rounded);
+      }
+    }
+    return output;
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(error(
+        ChromaConversionErrorCode::allocation_failure,
+        "Unable to allocate quantized chroma coefficients."));
+  } catch (const std::length_error&) {
+    return std::unexpected(error(
+        ChromaConversionErrorCode::allocation_failure,
+        "The quantized chroma coefficient grid exceeds a supported allocation size."));
+  }
+}
+
 std::expected<JpegImage, ChromaConversionError> downsample_chroma_to_420(
     const JpegImage& image, ChromaConversionOptions options) {
   if (!is_supported_filter(options.filter)) {
@@ -534,8 +686,9 @@ std::expected<JpegImage, ChromaConversionError> downsample_chroma_to_420(
     return std::unexpected(error(ChromaConversionErrorCode::invalid_image,
                                  "Chroma quality must be between 1 and 100."));
   }
-  if (auto valid = validate_source(image); !valid) {
-    return std::unexpected(valid.error());
+  auto basis = make_chroma_quantization_basis(image, options.filter);
+  if (!basis) {
+    return std::unexpected(basis.error());
   }
 
   try {
@@ -544,44 +697,22 @@ std::expected<JpegImage, ChromaConversionError> downsample_chroma_to_420(
     output.components[0].horizontal_sampling_factor = 2;
     output.components[0].vertical_sampling_factor = 2;
 
-    const std::uint32_t target_width = ceil_half(image.info.width);
-    const std::uint32_t target_height = ceil_half(image.info.height);
     const std::uint8_t table_id = chroma_table_id_for(image);
-    auto output_table = standard_chroma_table(options.quality, table_id);
+    auto output_table =
+        standard_chroma_quantization_table(options.quality, table_id);
     if (!output_table) {
       return std::unexpected(output_table.error());
     }
     output.quantization_tables[table_id] = *output_table;
 
-    for (std::size_t component_index = 1; component_index < 3;
-         ++component_index) {
-      const JpegComponent& source_component = image.components[component_index];
-      const JpegQuantizationTable& source_table =
-          *image.quantization_tables[source_component.quantization_table_id];
-      JpegComponent& target_component = output.components[component_index];
-      target_component.horizontal_sampling_factor = 1;
-      target_component.vertical_sampling_factor = 1;
-      target_component.quantization_table_id = table_id;
-      target_component.sample_width = target_width;
-      target_component.sample_height = target_height;
-      target_component.block_columns = ceil_blocks(target_width);
-      target_component.block_rows = ceil_blocks(target_height);
-      const std::uint64_t target_block_count =
-          block_count(target_component.block_columns, target_component.block_rows);
-      if (target_block_count >
-          static_cast<std::uint64_t>(target_component.blocks.max_size())) {
-        return std::unexpected(error(
-            ChromaConversionErrorCode::allocation_failure,
-            "The target chroma coefficient grid is too large."));
+    for (std::size_t basis_index = 0; basis_index < basis->components.size();
+         ++basis_index) {
+      auto quantized =
+          quantize_chroma_basis(basis->components[basis_index], *output_table);
+      if (!quantized) {
+        return std::unexpected(quantized.error());
       }
-      target_component.blocks.resize(static_cast<std::size_t>(target_block_count));
-
-      auto converted = convert_component(
-          source_component, source_table, target_component, *output_table,
-          options.filter);
-      if (!converted) {
-        return std::unexpected(converted.error());
-      }
+      output.components[basis_index + 1] = std::move(*quantized);
     }
     return output;
   } catch (const std::bad_alloc&) {

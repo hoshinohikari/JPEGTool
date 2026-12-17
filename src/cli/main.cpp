@@ -615,14 +615,23 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
           .message = "The processing memory plan could not be constructed.",
       });
   if (chroma_conversion) {
+    const auto chroma_basis_bytes =
+        jpegtool::chroma_quantization_basis_memory_bytes(
+            source.image.info.width, source.image.info.height);
+    if (!chroma_basis_bytes) {
+      return std::unexpected(failure(
+          ExitCode::file_or_resource, "process",
+          std::string(chroma_basis_bytes.error().message)));
+    }
     const std::uint64_t transformed_image_bytes =
         direction_requested ? target_image_bytes : 0;
-    const std::array<jpegtool::MemoryAllocationEstimate, 5>
+    const std::array<jpegtool::MemoryAllocationEstimate, 6>
         chroma_allocations{{
             {"compressed input", source.bytes.size()},
             {"retained source image", *source_image_bytes},
             {"transformed image", transformed_image_bytes},
             {"converted 4:2:0 image", target_image_bytes},
+            {"unquantized target chroma basis", *chroma_basis_bytes},
             {"chroma row workspace", chroma_workspace_bytes},
         }};
     const std::array<jpegtool::MemoryAllocationEstimate, 6>

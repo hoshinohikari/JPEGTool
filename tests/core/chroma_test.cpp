@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 namespace {
@@ -165,6 +166,48 @@ TEST(ChromaConversion, WorkspaceEstimateDoesNotScaleWithImageHeight) {
   ASSERT_TRUE(workspace.has_value());
   EXPECT_GT(*workspace, 0);
   EXPECT_LT(*workspace, std::uint64_t{7952} * 5304 * sizeof(double));
+}
+
+TEST(ChromaConversion, ReusesUnquantizedTargetBasisForIndependentQuantization) {
+  const jpegtool::JpegImage source = shared_table_444_image();
+  const auto basis = jpegtool::make_chroma_quantization_basis(
+      source, jpegtool::ChromaFilter::box);
+  ASSERT_TRUE(basis.has_value())
+      << (basis.has_value() ? "" : basis.error().message);
+  ASSERT_EQ(basis->components[0].sample_width, 5U);
+  ASSERT_EQ(basis->components[0].sample_height, 4U);
+  ASSERT_EQ(basis->components[0].unquantized_blocks.size(), 1U);
+  EXPECT_EQ(basis->components[0].component_id,
+            source.components[1].component_id);
+
+  jpegtool::JpegQuantizationTable q100;
+  q100.id = 1;
+  q100.values.fill(1);
+  const auto quantized =
+      jpegtool::quantize_chroma_basis(basis->components[0], q100);
+  const auto fixed = jpegtool::downsample_chroma_to_420(
+      source, {.filter = jpegtool::ChromaFilter::box, .quality = 100});
+  ASSERT_TRUE(quantized.has_value())
+      << (quantized.has_value() ? "" : quantized.error().message);
+  ASSERT_TRUE(fixed.has_value())
+      << (fixed.has_value() ? "" : fixed.error().message);
+  EXPECT_EQ(quantized->blocks, fixed->components[1].blocks);
+  EXPECT_EQ(quantized->sample_width, fixed->components[1].sample_width);
+  EXPECT_EQ(quantized->sample_height, fixed->components[1].sample_height);
+}
+
+TEST(ChromaConversion, EstimatesRetainedBasisAndDetectsOverflow) {
+  const auto small = jpegtool::chroma_quantization_basis_memory_bytes(9, 7);
+  ASSERT_TRUE(small.has_value())
+      << (small.has_value() ? "" : small.error().message);
+  EXPECT_EQ(*small, 2U * 64U * sizeof(double));
+
+  const auto too_large = jpegtool::chroma_quantization_basis_memory_bytes(
+      std::numeric_limits<std::uint32_t>::max(),
+      std::numeric_limits<std::uint32_t>::max());
+  ASSERT_FALSE(too_large.has_value());
+  EXPECT_EQ(too_large.error().code,
+            jpegtool::ChromaConversionErrorCode::numeric_failure);
 }
 
 }  // namespace
