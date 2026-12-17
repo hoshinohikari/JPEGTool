@@ -63,6 +63,14 @@ struct ChromaCandidateSearchError {
   std::string message;
 };
 
+// Measure coefficient quantization loss against the unquantized target plane.
+// The result also includes the all-ones Q100 baseline for the same filter.
+[[nodiscard]] std::expected<ChromaCandidateErrorMetrics,
+                            ChromaCandidateSearchError>
+measure_chroma_candidate_error(
+    const ChromaComponentQuantizationBasis& basis,
+    const JpegQuantizationTable& table);
+
 struct ChromaCandidateSearchResult {
   std::array<ChromaComponentCandidateSearch, 2> components;
 };

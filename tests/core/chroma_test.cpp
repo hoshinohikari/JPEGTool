@@ -46,6 +46,33 @@ jpegtool::JpegImage shared_table_444_image() {
   return image;
 }
 
+jpegtool::JpegImage chroma_filter_experiment_image() {
+  jpegtool::JpegImage image;
+  image.info.width = 25;
+  image.info.height = 17;
+  image.info.data_precision = 8;
+  image.info.sampling = jpegtool::JpegSampling::yuv444;
+
+  jpegtool::JpegQuantizationTable table;
+  table.id = 0;
+  table.values.fill(1);
+  image.quantization_tables[0] = table;
+  for (jpegtool::JpegComponent& component : image.components) {
+    component.horizontal_sampling_factor = 1;
+    component.vertical_sampling_factor = 1;
+    component.quantization_table_id = 0;
+    component.sample_width = image.info.width;
+    component.sample_height = image.info.height;
+    component.block_columns = 4;
+    component.block_rows = 3;
+    component.blocks.resize(12);
+  }
+  // A compact saturated patch creates ringing at both horizontal and vertical
+  // edges while retaining a small, reproducible reference fixture.
+  image.components[1].blocks[1 * 4 + 1][0] = 160;
+  return image;
+}
+
 TEST(ChromaConversion, BoxFilterMatchesReferenceAcrossBlockEdgeAndOddSize) {
   const jpegtool::JpegImage source = shared_table_444_image();
   const auto converted = jpegtool::downsample_chroma_to_420(
@@ -96,6 +123,51 @@ TEST(ChromaConversion, Lanczos3MatchesReferenceAcrossBlockEdgeAndOddSize) {
   expected_chroma[7] = 1;
   // Literal output from the independent Python float64 IDCT/filter/DCT oracle.
   EXPECT_EQ(converted->components[1].blocks[0], expected_chroma);
+}
+
+TEST(ChromaConversion, ExperimentalFiltersAndOptionsMatchIndependentVectors) {
+  const jpegtool::JpegImage source = chroma_filter_experiment_image();
+  struct FilterCase {
+    jpegtool::ChromaFilter filter;
+    jpegtool::ChromaEdgeRule edge;
+    bool anti_ringing;
+    std::array<std::int16_t, 5> expected;
+  };
+  const std::array<FilterCase, 8> cases{{
+      {jpegtool::ChromaFilter::box, jpegtool::ChromaEdgeRule::replicate, false,
+       {40, -36, 13, -9, 7}},
+      {jpegtool::ChromaFilter::bilinear, jpegtool::ChromaEdgeRule::replicate,
+       false, {38, -33, 12, -4, 4}},
+      {jpegtool::ChromaFilter::bicubic, jpegtool::ChromaEdgeRule::replicate,
+       false, {39, -35, 13, -6, 5}},
+      {jpegtool::ChromaFilter::lanczos2, jpegtool::ChromaEdgeRule::replicate,
+       false, {39, -35, 13, -6, 5}},
+      {jpegtool::ChromaFilter::lanczos3, jpegtool::ChromaEdgeRule::replicate,
+       false, {39, -35, 13, -7, 6}},
+      {jpegtool::ChromaFilter::mitchell_netravali,
+       jpegtool::ChromaEdgeRule::replicate, false, {38, -33, 12, -5, 4}},
+      {jpegtool::ChromaFilter::lanczos3, jpegtool::ChromaEdgeRule::mirror,
+       false, {39, -35, 13, -7, 5}},
+      {jpegtool::ChromaFilter::lanczos3, jpegtool::ChromaEdgeRule::replicate,
+       true, {39, -35, 12, -7, 6}},
+  }};
+  constexpr std::array<std::size_t, 5> coefficient_indices{0, 1, 3, 5, 7};
+
+  for (const FilterCase& test_case : cases) {
+    const auto converted = jpegtool::downsample_chroma_to_420(
+        source, {.filter = test_case.filter,
+                 .quality = 100,
+                 .edge = test_case.edge,
+                 .anti_ringing = test_case.anti_ringing});
+
+    ASSERT_TRUE(converted.has_value())
+        << (converted.has_value() ? "" : converted.error().message);
+    ASSERT_FALSE(converted->components[1].blocks.empty());
+    for (std::size_t i = 0; i < coefficient_indices.size(); ++i) {
+      EXPECT_EQ(converted->components[1].blocks[0][coefficient_indices[i]],
+                test_case.expected[i]);
+    }
+  }
 }
 
 TEST(ChromaConversion, FixedQualityUsesStandardChromaTableAndQ100UsesOnes) {

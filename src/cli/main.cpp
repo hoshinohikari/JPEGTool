@@ -9,12 +9,14 @@
 #include "jpegtool/coefficient_compare.hpp"
 #include "jpegtool/auto_chroma.hpp"
 #include "jpegtool/chroma.hpp"
+#include "jpegtool/candidate_search.hpp"
 #include "jpegtool/jpeg_reader.hpp"
 #include "jpegtool/jpeg_writer.hpp"
 #include "jpegtool/memory_budget.hpp"
 #include "jpegtool/metadata.hpp"
 #include "jpegtool/orientation_transform.hpp"
 #include "jpegtool/publish.hpp"
+#include "jpegtool/quality_analysis.hpp"
 #include "jpegtool/version.hpp"
 
 #define NOMINMAX
@@ -24,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -89,6 +92,8 @@ struct CommandLine {
   bool subsampling_used{};
   bool chroma_filter_used{};
   bool chroma_quality_used{};
+  bool analyze_quality{};
+  bool filter_experiment{};
 };
 
 struct VersionReport {
@@ -233,6 +238,31 @@ struct ProcessReport {
   std::optional<std::uint64_t> y_differing_coefficients;
   std::uint64_t estimated_memory_bytes{};
   std::optional<std::uint64_t> memory_limit_bytes;
+  std::vector<std::string> warnings;
+  std::optional<jpegtool::QualityAnalysisReport> quality_analysis;
+  std::optional<std::string> quality_analysis_error;
+};
+
+struct FilterExperimentCaseReport {
+  std::string filter;
+  std::string edge;
+  bool anti_ringing{};
+  std::uint8_t chroma_quality{100};
+  std::uint64_t output_bytes{};
+  double elapsed_ms{};
+  std::uint64_t estimated_peak_memory_bytes{};
+  std::optional<jpegtool::QualityAnalysisReport> quality;
+  std::optional<std::string> error;
+};
+
+struct FilterExperimentReport {
+  std::string mode{"filter_experiment"};
+  std::string status{"success"};
+  std::string input_sampling{"444"};
+  DimensionsReport input_size;
+  std::uint64_t input_bytes{};
+  std::uint64_t estimated_source_memory_bytes{};
+  std::vector<FilterExperimentCaseReport> cases;
   std::vector<std::string> warnings;
 };
 
@@ -890,6 +920,52 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
   }
 }
 
+[[nodiscard]] std::expected<std::vector<std::uint8_t>, std::string>
+read_published_jpeg_bytes(
+    const std::filesystem::path& path,
+    const std::optional<std::uint64_t>& maximum_bytes) {
+  std::error_code file_error;
+  const std::uint64_t file_size = std::filesystem::file_size(path, file_error);
+  if (file_error) {
+    return std::unexpected("Unable to read the published JPEG for quality analysis: " +
+                           file_error.message());
+  }
+  if (file_size > std::numeric_limits<std::size_t>::max() ||
+      file_size > static_cast<std::uint64_t>(
+                      std::numeric_limits<std::streamsize>::max())) {
+    return std::unexpected(
+        "The published JPEG is too large for quality analysis.");
+  }
+  if (maximum_bytes.has_value() && file_size > *maximum_bytes) {
+    return std::unexpected(
+        "The published JPEG bytes exceed the remaining quality analysis memory budget.");
+  }
+
+  try {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+      return std::unexpected(
+          "Unable to open the published JPEG for quality analysis.");
+    }
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(file_size));
+    if (!bytes.empty()) {
+      input.read(reinterpret_cast<char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+      if (input.gcount() != static_cast<std::streamsize>(bytes.size())) {
+        return std::unexpected(
+            "The published JPEG changed or could not be read completely for quality analysis.");
+      }
+    }
+    return bytes;
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(
+        "Not enough memory to read the published JPEG for quality analysis.");
+  } catch (const std::exception& exception) {
+    return std::unexpected("Unable to read the published JPEG for quality analysis: " +
+                           std::string(exception.what()));
+  }
+}
+
 [[nodiscard]] IccComparisonReport icc_comparison_report(
     const jpegtool::IccProfileComparison& comparison) {
   return IccComparisonReport{
@@ -1135,10 +1211,25 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
                    "--auto-orient requires the display reference.");
   }
 
+    if (command_line.filter_experiment) {
+      if (command_line.info || command_line.compare_path.has_value() ||
+          command_line.optimize || direction_requested ||
+          command_line.subsampling_used || command_line.chroma_filter_used ||
+          command_line.chroma_quality_used || command_line.output_used ||
+          command_line.encoding_used || command_line.overwrite ||
+          command_line.preserve_timestamps || command_line.verify_used ||
+          command_line.no_verify_used || command_line.analyze_quality) {
+        return failure(
+            ExitCode::invalid_arguments, "filter_experiment",
+            "--filter-experiment is a standalone no-output analysis mode.");
+      }
+      return std::nullopt;
+    }
+
   if (command_line.info) {
     if (command_line.optimize || direction_requested ||
         command_line.subsampling_used || command_line.chroma_filter_used ||
-        command_line.chroma_quality_used ||
+          command_line.chroma_quality_used || command_line.analyze_quality ||
         command_line.output_used || command_line.encoding_used ||
         command_line.overwrite || command_line.preserve_timestamps ||
         command_line.verify_used || command_line.no_verify_used) {
@@ -1151,7 +1242,7 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
   if (command_line.compare_path.has_value()) {
     if (command_line.optimize || command_line.auto_orient ||
         command_line.subsampling_used || command_line.chroma_filter_used ||
-        command_line.chroma_quality_used ||
+          command_line.chroma_quality_used || command_line.analyze_quality ||
         command_line.output_used || command_line.encoding_used ||
         command_line.overwrite || command_line.preserve_timestamps ||
         command_line.verify_used || command_line.no_verify_used) {
@@ -1851,6 +1942,222 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
         command_line.json, logger);
   }
 
+  std::optional<jpegtool::QualityAnalysisReport> quality_analysis;
+  std::optional<std::string> quality_analysis_error;
+  if (command_line.analyze_quality) {
+    std::optional<std::uint64_t> analysis_memory_limit;
+    bool memory_budget_available = true;
+    if (memory_limit_bytes.has_value()) {
+      const std::uint64_t retained_peak = memory_plan->peak_memory_bytes;
+      if (retained_peak >= *memory_limit_bytes) {
+        memory_budget_available = false;
+      } else {
+        std::uint64_t remaining = *memory_limit_bytes - retained_peak;
+        if (published->bytes_written > remaining) {
+          memory_budget_available = false;
+        } else {
+          remaining -= published->bytes_written;
+          analysis_memory_limit = remaining;
+        }
+      }
+    }
+
+    if (!memory_budget_available) {
+      quality_analysis_error =
+          "The configured memory limit leaves no room for the quality analysis workspace.";
+    } else {
+      auto output_bytes = read_published_jpeg_bytes(
+          published->output_path, analysis_memory_limit);
+      if (!output_bytes) {
+        quality_analysis_error = output_bytes.error();
+      } else {
+        const jpegtool::QualityAnalysisOptions analysis_options{
+            .input_transform =
+                direction_plan.has_value()
+                    ? direction_plan->transform
+                    : jpegtool::DirectionTransform::identity,
+            .local_region_size = 16,
+            .worst_region_count = 5,
+            .memory_limit_bytes = analysis_memory_limit,
+        };
+        auto analysis = jpegtool::analyze_jpeg_quality(
+            loaded->bytes, *output_bytes, analysis_options);
+        if (analysis) {
+          quality_analysis.emplace(std::move(*analysis));
+          if (command_line.subsampling_used) {
+            const jpegtool::ChromaFilter filter =
+                command_line.chroma_filter == "box"
+                    ? jpegtool::ChromaFilter::box
+                    : jpegtool::ChromaFilter::lanczos3;
+            std::optional<jpegtool::ChromaQuantizationBasis> basis_storage;
+            const jpegtool::ChromaQuantizationBasis* basis = nullptr;
+            if (auto_chroma_basis.has_value()) {
+              basis = &*auto_chroma_basis;
+            } else {
+              auto generated_basis = jpegtool::make_chroma_quantization_basis(
+                  *transformed_image, filter);
+              if (!generated_basis) {
+                quality_analysis_error =
+                    "Unable to calculate quantization-only chroma metrics: " +
+                    generated_basis.error().message;
+              } else {
+                basis_storage.emplace(std::move(*generated_basis));
+                basis = &*basis_storage;
+              }
+            }
+            if (basis != nullptr) {
+              jpegtool::QualityChromaQuantizationLoss quantization_loss;
+              quantization_loss.reference =
+                  "Selected and Q100 quantization RMSE against the same unquantized filtered 4:2:0 target plane; image-level Delta E 00 includes both sampling and quantization.";
+              constexpr std::array<std::string_view, 2> component_names{
+                  "Cb", "Cr"};
+              bool metrics_valid = true;
+              for (std::size_t component_index = 0;
+                   component_index < component_names.size();
+                   ++component_index) {
+                const jpegtool::JpegComponent& component =
+                    process_image->components[component_index + 1];
+                if (component.quantization_table_id >=
+                        process_image->quantization_tables.size() ||
+                    !process_image
+                         ->quantization_tables[component.quantization_table_id]
+                         .has_value()) {
+                  quality_analysis_error =
+                      "Unable to find the selected " +
+                      std::string(component_names[component_index]) +
+                      " quantization table for quality analysis.";
+                  metrics_valid = false;
+                  break;
+                }
+                auto measured = jpegtool::measure_chroma_candidate_error(
+                    basis->components[component_index],
+                    *process_image->quantization_tables[
+                        component.quantization_table_id]);
+                if (!measured) {
+                  quality_analysis_error =
+                      "Unable to measure " +
+                      std::string(component_names[component_index]) +
+                      " quantization-only error: " + measured.error().message;
+                  metrics_valid = false;
+                  break;
+                }
+                const jpegtool::QualityChromaQuantizationMetrics metrics{
+                    .selected_rmse_to_unquantized = measured->rmse,
+                    .q100_rmse_to_unquantized = measured->q100_rmse,
+                    .maximum_block_error_increment_vs_q100 =
+                        measured->maximum_block_error_increment,
+                    .maximum_sample_error_increment_vs_q100 =
+                        measured->maximum_sample_error_increment,
+                };
+                if (component_index == 0) {
+                  quantization_loss.cb = metrics;
+                } else {
+                  quantization_loss.cr = metrics;
+                }
+              }
+              if (metrics_valid) {
+                quality_analysis->chroma_quantization_loss =
+                    std::move(quantization_loss);
+              }
+            }
+
+            bool selected_q100 =
+                command_line.fixed_chroma_quality.has_value() &&
+                *command_line.fixed_chroma_quality == 100;
+            if (auto_chroma_selection.has_value() &&
+                auto_chroma_selection->pair_index < auto_chroma_pairs.size()) {
+              selected_q100 =
+                  auto_chroma_pairs[auto_chroma_selection->pair_index].is_q100;
+            }
+            if (selected_q100) {
+              quality_analysis->q100_reference_delta_e00 =
+                  quality_analysis->delta_e00;
+            } else {
+              auto q100_image = jpegtool::downsample_chroma_to_420(
+                  *transformed_image,
+                  {.filter = filter, .quality = 100});
+              if (!q100_image) {
+                if (!quality_analysis_error.has_value()) {
+                  quality_analysis_error =
+                      "Unable to construct the Q100 downsampling reference: " +
+                      q100_image.error().message;
+                }
+              } else {
+                auto q100_prepared = jpegtool::prepare_metadata_for_write(
+                    loaded->image, *q100_image, metadata_request);
+                if (!q100_prepared) {
+                  if (!quality_analysis_error.has_value()) {
+                    quality_analysis_error =
+                        "Q100 reference metadata preflight failed: " +
+                        q100_prepared.error().message;
+                  }
+                } else {
+                  auto q100_bytes = jpegtool::write_jpeg_coefficients(
+                      q100_prepared->image, write_options);
+                  if (!q100_bytes) {
+                    if (!quality_analysis_error.has_value()) {
+                      quality_analysis_error =
+                          "Q100 reference encoding failed: " +
+                          q100_bytes.error().message;
+                    }
+                  } else {
+                    std::optional<std::uint64_t> q100_analysis_limit =
+                        analysis_memory_limit;
+                    bool q100_memory_available = true;
+                    if (q100_analysis_limit.has_value()) {
+                      if (q100_bytes->size() > *q100_analysis_limit) {
+                        q100_memory_available = false;
+                      } else {
+                        *q100_analysis_limit -= q100_bytes->size();
+                      }
+                    }
+                    if (!q100_memory_available) {
+                      if (!quality_analysis_error.has_value()) {
+                        quality_analysis_error =
+                            "The remaining memory budget cannot hold the Q100 reference JPEG.";
+                      }
+                    } else {
+                      jpegtool::QualityAnalysisOptions q100_options =
+                          analysis_options;
+                      q100_options.memory_limit_bytes = q100_analysis_limit;
+                      auto q100_analysis = jpegtool::analyze_jpeg_quality(
+                          loaded->bytes, *q100_bytes, q100_options);
+                      if (q100_analysis) {
+                        quality_analysis->q100_reference_delta_e00 =
+                            q100_analysis->delta_e00;
+                      } else if (!quality_analysis_error.has_value()) {
+                        quality_analysis_error =
+                            "Q100 reference quality analysis failed: " +
+                            q100_analysis.error().message;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          quality_analysis_error = analysis.error().message;
+          if (analysis.error().estimated_memory_bytes != 0) {
+            *quality_analysis_error += " Estimated workspace: ";
+            *quality_analysis_error +=
+                std::to_string(analysis.error().estimated_memory_bytes);
+            *quality_analysis_error += " bytes.";
+          }
+        }
+      }
+    }
+    if (quality_analysis_error.has_value()) {
+      const std::string warning =
+          "Quality analysis warning: " + *quality_analysis_error +
+          " The published JPEG is unchanged.";
+      published->warnings.push_back(warning);
+      if (logger) {
+        logger->warn("{}", warning);
+      }
+    }
+  }
+
   const auto orientation =
       jpegtool::read_exif_orientation_metadata(*process_image);
   const std::uint16_t output_orientation =
@@ -1918,6 +2225,8 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
       .estimated_memory_bytes = memory_plan->peak_memory_bytes,
       .memory_limit_bytes = memory_plan->memory_limit_bytes,
       .warnings = published->warnings,
+      .quality_analysis = std::move(quality_analysis),
+      .quality_analysis_error = std::move(quality_analysis_error),
   };
   if (logger) {
     logger->info("Published {} ({} bytes; verification {}).",
@@ -1975,10 +2284,325 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
                 << report.final_encodes << '\n';
     }
   }
+  if (report.quality_analysis.has_value()) {
+    const auto& quality = *report.quality_analysis;
+    const auto psnr = [](const jpegtool::QualityPsnrMetric& metric) {
+      return metric.decibels.has_value() ? std::to_string(*metric.decibels)
+                                         : std::string{"infinite"};
+    };
+    std::cout << "Quality analysis: mean/max Delta E 00 "
+              << quality.delta_e00.mean << " / "
+              << quality.delta_e00.maximum << "; Cb/Cr PSNR "
+              << psnr(quality.channels.cb) << " / "
+              << psnr(quality.channels.cr) << " dB; decoder "
+              << quality.decoder << '\n';
+    std::cout << "Chroma overshoot beyond 3x3 input range: Cb above/below "
+              << quality.chroma_overshoot.cb_above_local_max << " / "
+              << quality.chroma_overshoot.cb_below_local_min
+              << "; Cr above/below "
+              << quality.chroma_overshoot.cr_above_local_max << " / "
+              << quality.chroma_overshoot.cr_below_local_min << '\n';
+    for (const auto& region : quality.worst_regions) {
+      std::cout << "Worst local region (" << region.x << ", " << region.y
+                << ") " << region.width << " x " << region.height
+                << ": mean/max Delta E 00 " << region.mean_delta_e00 << " / "
+                << region.maximum_delta_e00 << '\n';
+    }
+  }
   for (const std::string& warning : report.warnings) {
     std::cout << "Warning: " << warning << '\n';
   }
   return static_cast<int>(ExitCode::success);
+}
+
+[[nodiscard]] int run_filter_experiment(
+    const CommandLine& command_line,
+    const std::optional<std::uint64_t>& memory_limit_bytes,
+    const std::shared_ptr<spdlog::logger>& logger) {
+  auto loaded = load_jpeg(path_from_utf8(command_line.input),
+                          memory_limit_bytes, 0, "filter_experiment");
+  if (!loaded) {
+    return emit_failure(loaded.error(), command_line.json, logger);
+  }
+  if (loaded->image.info.sampling != jpegtool::JpegSampling::yuv444) {
+    return emit_failure(
+        failure(ExitCode::unsupported_input, "filter_experiment",
+                "The filter experiment requires a 4:4:4 input JPEG."),
+        command_line.json, logger);
+  }
+
+  struct FilterSetting {
+    jpegtool::ChromaFilter filter;
+    jpegtool::ChromaEdgeRule edge;
+    bool anti_ringing;
+  };
+  constexpr std::array<FilterSetting, 8> settings{{
+      {jpegtool::ChromaFilter::box, jpegtool::ChromaEdgeRule::replicate, false},
+      {jpegtool::ChromaFilter::bilinear, jpegtool::ChromaEdgeRule::replicate,
+       false},
+      {jpegtool::ChromaFilter::bicubic, jpegtool::ChromaEdgeRule::replicate,
+       false},
+      {jpegtool::ChromaFilter::lanczos2, jpegtool::ChromaEdgeRule::replicate,
+       false},
+      {jpegtool::ChromaFilter::lanczos3, jpegtool::ChromaEdgeRule::replicate,
+       false},
+      {jpegtool::ChromaFilter::mitchell_netravali,
+       jpegtool::ChromaEdgeRule::replicate, false},
+      {jpegtool::ChromaFilter::lanczos3, jpegtool::ChromaEdgeRule::mirror,
+       false},
+      {jpegtool::ChromaFilter::lanczos3, jpegtool::ChromaEdgeRule::replicate,
+       true},
+  }};
+  const auto filter_name = [](jpegtool::ChromaFilter filter) {
+    switch (filter) {
+      case jpegtool::ChromaFilter::box:
+        return std::string{"box"};
+      case jpegtool::ChromaFilter::bilinear:
+        return std::string{"bilinear"};
+      case jpegtool::ChromaFilter::bicubic:
+        return std::string{"bicubic"};
+      case jpegtool::ChromaFilter::lanczos2:
+        return std::string{"lanczos2"};
+      case jpegtool::ChromaFilter::lanczos3:
+        return std::string{"lanczos3"};
+      case jpegtool::ChromaFilter::mitchell_netravali:
+        return std::string{"mitchell-netravali"};
+    }
+    return std::string{"unknown"};
+  };
+  const auto edge_name = [](jpegtool::ChromaEdgeRule edge) {
+    return edge == jpegtool::ChromaEdgeRule::replicate
+               ? std::string{"replicate"}
+               : std::string{"mirror"};
+  };
+  const auto add_bytes = [](std::uint64_t& total,
+                            std::uint64_t amount) noexcept {
+    if (amount > std::numeric_limits<std::uint64_t>::max() - total) {
+      return false;
+    }
+    total += amount;
+    return true;
+  };
+
+  FilterExperimentReport report{
+      .input_size = {loaded->image.info.width, loaded->image.info.height},
+      .input_bytes = loaded->bytes.size(),
+      .estimated_source_memory_bytes =
+          image_memory_bytes(loaded->image).value_or(0),
+  };
+  if (report.input_bytes > std::numeric_limits<std::uint64_t>::max() -
+                               report.estimated_source_memory_bytes) {
+    return emit_failure(
+        failure(ExitCode::file_or_resource, "filter_experiment",
+                "The filter experiment source memory estimate overflows."),
+        command_line.json, logger);
+  }
+  const std::uint64_t source_and_input_memory =
+      report.estimated_source_memory_bytes + report.input_bytes;
+  const std::uint64_t target_image_estimate =
+      image_memory_bytes(loaded->image).value_or(0);
+  const jpegtool::QualityAnalysisOptions base_analysis_options{
+      .input_transform = jpegtool::DirectionTransform::identity,
+      .local_region_size = 16,
+      .worst_region_count = 5,
+      .memory_limit_bytes = std::nullopt,
+  };
+  const jpegtool::JpegWriteOptions write_options{};
+  report.cases.reserve(settings.size());
+
+  for (const FilterSetting& setting : settings) {
+    FilterExperimentCaseReport result{
+        .filter = filter_name(setting.filter),
+        .edge = edge_name(setting.edge),
+        .anti_ringing = setting.anti_ringing,
+        .chroma_quality = 100,
+    };
+    const auto started = std::chrono::steady_clock::now();
+    auto workspace = jpegtool::chroma_workspace_memory_bytes(
+        loaded->image.info.width, setting.filter);
+    auto basis_estimate = jpegtool::chroma_quantization_basis_memory_bytes(
+        loaded->image.info.width, loaded->image.info.height);
+    if (!workspace || !basis_estimate) {
+      result.error = !workspace ? workspace.error().message
+                                : basis_estimate.error().message;
+      report.status = "partial";
+      report.warnings.push_back(result.filter + " memory estimate failed: " +
+                                *result.error);
+      result.elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - started)
+              .count();
+      report.cases.push_back(std::move(result));
+      continue;
+    }
+
+    std::uint64_t conversion_floor = source_and_input_memory;
+    if (!add_bytes(conversion_floor, *workspace) ||
+        !add_bytes(conversion_floor, *basis_estimate) ||
+        !add_bytes(conversion_floor, target_image_estimate)) {
+      result.error = "The estimated filter conversion workspace overflows.";
+    } else if (memory_limit_bytes.has_value() &&
+               conversion_floor > *memory_limit_bytes) {
+      result.error =
+          "The estimated filter conversion workspace exceeds the configured memory limit.";
+    }
+    if (result.error.has_value()) {
+      report.status = "partial";
+      report.warnings.push_back(result.filter + " skipped: " + *result.error);
+      result.estimated_peak_memory_bytes = conversion_floor;
+      result.elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - started)
+              .count();
+      report.cases.push_back(std::move(result));
+      continue;
+    }
+
+    struct EncodedCandidate {
+      std::vector<std::uint8_t> bytes;
+      std::uint64_t image_memory_bytes{};
+    };
+    auto encode_candidate = [&]()
+        -> std::expected<EncodedCandidate, std::string> {
+      auto converted = jpegtool::downsample_chroma_to_420(
+          loaded->image,
+          {.filter = setting.filter,
+           .quality = 100,
+           .edge = setting.edge,
+           .anti_ringing = setting.anti_ringing});
+      if (!converted) {
+        return std::unexpected(converted.error().message);
+      }
+      const auto image_memory = image_memory_bytes(*converted);
+      if (!image_memory.has_value()) {
+        return std::unexpected(
+            "Unable to estimate the converted JPEG image memory.");
+      }
+      auto encoded = jpegtool::write_jpeg_coefficients(*converted, write_options);
+      if (!encoded) {
+        return std::unexpected("JPEG encoding failed: " +
+                               encoded.error().message);
+      }
+      return EncodedCandidate{.bytes = std::move(*encoded),
+                              .image_memory_bytes = *image_memory};
+    };
+
+    auto encoded = encode_candidate();
+    if (!encoded) {
+      result.error = encoded.error();
+      report.status = "partial";
+      report.warnings.push_back(result.filter + " failed: " + *result.error);
+      result.elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - started)
+              .count();
+      report.cases.push_back(std::move(result));
+      continue;
+    }
+    result.output_bytes = encoded->bytes.size();
+
+    std::uint64_t conversion_peak = source_and_input_memory;
+    if (!add_bytes(conversion_peak, *workspace) ||
+        !add_bytes(conversion_peak, *basis_estimate) ||
+        !add_bytes(conversion_peak, encoded->image_memory_bytes) ||
+        !add_bytes(conversion_peak, result.output_bytes)) {
+      result.error = "The filter experiment peak estimate overflows.";
+      report.status = "partial";
+      report.warnings.push_back(result.filter + " analysis failed: " +
+                                *result.error);
+      result.estimated_peak_memory_bytes =
+          std::numeric_limits<std::uint64_t>::max();
+      result.elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - started)
+              .count();
+      report.cases.push_back(std::move(result));
+      continue;
+    }
+    if (memory_limit_bytes.has_value() &&
+        conversion_peak > *memory_limit_bytes) {
+      result.error =
+          "The converted image and encoded bytes exceed the configured memory limit.";
+      report.status = "partial";
+      report.warnings.push_back(result.filter + " analysis skipped: " +
+                                *result.error);
+      result.estimated_peak_memory_bytes = conversion_peak;
+      result.elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - started)
+              .count();
+      report.cases.push_back(std::move(result));
+      continue;
+    }
+
+    std::optional<std::uint64_t> analysis_budget;
+    if (memory_limit_bytes.has_value()) {
+      analysis_budget = *memory_limit_bytes -
+                        source_and_input_memory - result.output_bytes;
+    }
+    jpegtool::QualityAnalysisOptions analysis_options = base_analysis_options;
+    analysis_options.memory_limit_bytes = analysis_budget;
+    auto quality = jpegtool::analyze_jpeg_quality(
+        loaded->bytes, encoded->bytes, analysis_options);
+    if (quality) {
+      result.quality.emplace(std::move(*quality));
+      result.quality->q100_reference_delta_e00 = result.quality->delta_e00;
+      std::uint64_t analysis_peak = source_and_input_memory;
+      if (!add_bytes(analysis_peak, result.output_bytes) ||
+          !add_bytes(analysis_peak,
+                     result.quality->estimated_memory_bytes)) {
+        result.estimated_peak_memory_bytes =
+            std::numeric_limits<std::uint64_t>::max();
+      } else {
+        result.estimated_peak_memory_bytes =
+            std::max(conversion_peak, analysis_peak);
+      }
+    } else {
+      result.error = quality.error().message;
+      report.status = "partial";
+      report.warnings.push_back(result.filter + " quality analysis failed: " +
+                                *result.error);
+      result.estimated_peak_memory_bytes = conversion_peak;
+    }
+    result.elapsed_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started)
+            .count();
+    report.cases.push_back(std::move(result));
+  }
+
+  if (logger) {
+    logger->info("Filter experiment completed {} Q100 variants; status {}.",
+                 report.cases.size(), report.status);
+  }
+  if (command_line.json) {
+    if (!write_json(report)) {
+      return emit_failure(
+          failure(ExitCode::encoding_or_verification, "filter_experiment",
+                  "Unable to serialize the filter experiment report as JSON."),
+          false, logger);
+    }
+  } else {
+    std::cout << "Filter experiment: " << report.cases.size()
+              << " Q100 variants; input " << report.input_size.width << " x "
+              << report.input_size.height << "; status " << report.status
+              << '\n';
+    for (const FilterExperimentCaseReport& item : report.cases) {
+      std::cout << item.filter << ", " << item.edge
+                << ", anti-ringing " << (item.anti_ringing ? "on" : "off");
+      if (item.quality.has_value()) {
+        std::cout << ": " << item.output_bytes << " bytes; mean/max Delta E 00 "
+                  << item.quality->delta_e00.mean << " / "
+                  << item.quality->delta_e00.maximum;
+      } else if (item.error.has_value()) {
+        std::cout << ": error: " << *item.error;
+      }
+      std::cout << '\n';
+    }
+  }
+  return report.status == "success"
+             ? static_cast<int>(ExitCode::success)
+             : static_cast<int>(ExitCode::encoding_or_verification);
 }
 
 [[nodiscard]] int run_command(const std::vector<std::string>& arguments) {
@@ -2102,6 +2726,12 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
   program.add_argument("--no-verify")
       .flag()
       .help("Skip staged-file readback verification.");
+    program.add_argument("--analyze-quality")
+        .flag()
+        .help("Compare the published JPEG with the input using ICC-aware quality metrics.");
+    program.add_argument("--filter-experiment")
+        .flag()
+        .help("Compare six Q100 chroma filters and Lanczos3 edge/anti-ringing variants without writing files.");
 
   if (arguments.size() == 1) {
     std::cout << program;
@@ -2144,6 +2774,8 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
   command_line.json = program.get<bool>("--json");
   command_line.verbose = program.get<bool>("--verbose");
   command_line.optimize = program.get<bool>("--optimize");
+    command_line.analyze_quality = program.get<bool>("--analyze-quality");
+    command_line.filter_experiment = program.get<bool>("--filter-experiment");
   command_line.overwrite = program.get<bool>("--overwrite");
   command_line.preserve_timestamps =
       program.get<bool>("--preserve-timestamps");
@@ -2232,6 +2864,9 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
     if (command_line.compare_path.has_value()) {
       return run_compare(command_line, memory_limit_bytes, logger);
     }
+      if (command_line.filter_experiment) {
+        return run_filter_experiment(command_line, memory_limit_bytes, logger);
+      }
     return run_process(command_line, memory_limit_bytes, logger);
   } catch (const std::bad_alloc&) {
     return emit_failure(

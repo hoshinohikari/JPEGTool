@@ -462,4 +462,26 @@ search_chroma_candidates(
   }
 }
 
+std::expected<ChromaCandidateErrorMetrics, ChromaCandidateSearchError>
+measure_chroma_candidate_error(
+    const ChromaComponentQuantizationBasis& basis,
+    const JpegQuantizationTable& table) {
+  if (!valid_basis(basis)) {
+    return std::unexpected(error(
+        ChromaCandidateSearchErrorCode::invalid_basis,
+        "Candidate error measurement requires complete finite visible DCT blocks."));
+  }
+  if (!valid_table(table)) {
+    return std::unexpected(error(
+        ChromaCandidateSearchErrorCode::invalid_quantization_table,
+        "Candidate error measurement requires a positive quantization table."));
+  }
+  const ChromaCandidateSearchLimits limits{
+      .rmse_slack = 0.0,
+      .block_max_slack = 0.0,
+      .sample_error_increment_limit = 0.0,
+  };
+  return measure_candidate(basis, table, limits);
+}
+
 }  // namespace jpegtool
