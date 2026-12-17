@@ -50,6 +50,10 @@ target_sources(jpegtool_core PRIVATE
   src/jpeg/coefficient_compare.cpp
 )
 
+target_sources(jpegtool_core PRIVATE
+  src/jpeg/orientation_transform.cpp
+)
+
 add_executable(jpegtool
   src/cli/main.cpp
 )
@@ -91,8 +95,18 @@ if(JPEGTOOL_BUILD_TESTS)
       GTest::gtest_main
   )
 
+  add_executable(jpegtool_orientation_transform_tests
+    tests/core/orientation_transform_test.cpp
+  )
+  target_link_libraries(jpegtool_orientation_transform_tests
+    PRIVATE
+      JPEGTool::core
+      GTest::gtest_main
+  )
+
   include(GoogleTest)
   gtest_discover_tests(jpegtool_coefficient_compare_tests)
+  gtest_discover_tests(jpegtool_orientation_transform_tests)
   gtest_discover_tests(jpegtool_core_tests)
 
   add_test(
