@@ -78,6 +78,10 @@ target_sources(jpegtool_core PRIVATE
   src/jpeg/metadata.cpp
 )
 
+target_sources(jpegtool_core PRIVATE
+  src/jpeg/publish.cpp
+)
+
 if(JPEGTOOL_BUILD_TESTS)
   enable_testing()
 
@@ -154,4 +158,14 @@ if(JPEGTOOL_BUILD_TESTS)
       GTest::gtest_main
   )
   gtest_discover_tests(jpegtool_metadata_tests)
+
+  add_executable(jpegtool_publish_tests
+    tests/core/publish_test.cpp
+  )
+  target_link_libraries(jpegtool_publish_tests
+    PRIVATE
+      JPEGTool::core
+      GTest::gtest_main
+  )
+  gtest_discover_tests(jpegtool_publish_tests)
 endif()
