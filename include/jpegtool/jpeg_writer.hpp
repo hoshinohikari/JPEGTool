@@ -1,0 +1,39 @@
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <string>
+#include <vector>
+
+#include "jpegtool/jpeg_reader.hpp"
+
+namespace jpegtool {
+
+// preserve keeps the sequential/progressive type recorded by the reader. The
+// original scan script is not part of JpegImage and is regenerated for output.
+enum class JpegScanMode { sequential, progressive, preserve };
+
+enum class JpegWriteErrorCode {
+  invalid_image,
+  unsupported_format,
+  encoding_failure,
+};
+
+struct JpegWriteError {
+  JpegWriteErrorCode code{};
+  std::string message;
+  std::vector<std::string> warnings;
+};
+
+struct JpegWriteOptions {
+  JpegScanMode scan_mode{JpegScanMode::preserve};
+};
+
+// Encodes the retained quantized coefficients into an in-memory JPEG stream.
+// Saved APPn and COM payloads are emitted verbatim in their retained order;
+// callers must preflight markers whose payloads depend on file layout.
+[[nodiscard]] std::expected<std::vector<std::uint8_t>, JpegWriteError>
+write_jpeg_coefficients(const JpegImage& image,
+                        JpegWriteOptions options = {});
+
+}  // namespace jpegtool
