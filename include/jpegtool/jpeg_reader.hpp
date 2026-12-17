@@ -79,6 +79,10 @@ struct JpegReadOptions {
   // Optional peak-memory budget for the compressed bytes, captured markers,
   // coefficient arrays, and the retained coefficient copy.
   std::optional<std::uint64_t> memory_limit_bytes;
+#ifdef JPEGTOOL_ENABLE_TEST_SEAMS
+  // Exercises the reader's result-construction bad_alloc recovery path.
+  bool fail_result_allocation_for_testing{};
+#endif
 };
 
 struct JpegReadError {

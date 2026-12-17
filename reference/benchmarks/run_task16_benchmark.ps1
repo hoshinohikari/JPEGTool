@@ -20,6 +20,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$freePhysicalMemoryMiBAtStart = $null
+try {
+    $operatingSystem = Get-CimInstance Win32_OperatingSystem
+    $freePhysicalMemoryMiBAtStart = [Math]::Round($operatingSystem.FreePhysicalMemory / 1024, 0)
+} catch { }
+
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 if (-not $CliPath) { $CliPath = Join-Path $repoRoot "out/build/tests-vs18/Release/jpegtool.exe" }
 if (-not $CjpegPath) { $CjpegPath = "E:/Code/vcpkg/packages/libjpeg-turbo_x64-windows/tools/libjpeg-turbo/cjpeg.exe" }
@@ -38,6 +44,18 @@ if ($MemoryLimitMiB -lt 0) { throw "MemoryLimitMiB cannot be negative." }
 if ($MaxPixels -lt 0) { throw "MaxPixels cannot be negative." }
 if ($AllowLargeInput -and $MemoryLimitMiB -le 0) {
     throw "AllowLargeInput requires a positive MemoryLimitMiB safety budget."
+}
+
+function Get-Sha256Hex([string]$Path) {
+    $hashStream = [System.IO.File]::OpenRead($Path)
+    $shaAlgorithm = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $shaAlgorithm.ComputeHash($hashStream)
+        return [System.BitConverter]::ToString($hashBytes).Replace("-", "")
+    } finally {
+        $hashStream.Dispose()
+        $shaAlgorithm.Dispose()
+    }
 }
 
 $pythonCommand = Get-Command $PythonPath -ErrorAction Stop
@@ -313,7 +331,7 @@ try {
                     }
                     if (Test-Path $outputPath) {
                         $record.output_bytes = (Get-Item $outputPath).Length
-                        $record.output_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $outputPath).Hash
+                        $record.output_sha256 = Get-Sha256Hex $outputPath
                     }
                     Add-Record $record
                     $keepForThreadCompare = $operation.name -eq "auto" -and -not $isWarmup -and $repeatNumber -eq 1 -and $run.exit_code -eq 0 -and (Test-Path $outputPath)
@@ -340,8 +358,8 @@ try {
             }
             if ($operation.name -eq "auto") {
                 if ($autoThreadOutputs.ContainsKey("default") -and $autoThreadOutputs.ContainsKey("omp_1")) {
-                    $defaultHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $autoThreadOutputs["default"]).Hash
-                    $singleHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $autoThreadOutputs["omp_1"]).Hash
+                    $defaultHash = Get-Sha256Hex $autoThreadOutputs["default"]
+                    $singleHash = Get-Sha256Hex $autoThreadOutputs["omp_1"]
                     $compareArgs = @($autoThreadOutputs["default"], "--compare", $autoThreadOutputs["omp_1"], "--json")
                     $compareRun = Invoke-CapturedProcess -FilePath $CliPath -ArgumentList $compareArgs
                     $compareReport = Try-ParseJson $compareRun.stdout
@@ -367,9 +385,9 @@ try {
             $sentinel = Join-Path $tempRoot "existing-output-sentinel.jpg"
             $conflictOut = Join-Path $tempRoot "conflict-target.jpg"
             [IO.File]::WriteAllBytes($conflictOut, [Text.Encoding]::ASCII.GetBytes("task16-sentinel"))
-            $beforeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $conflictOut).Hash
+            $beforeHash = Get-Sha256Hex $conflictOut
             $conflictRun = Invoke-CapturedProcess -FilePath $CliPath -ArgumentList @($jpegPath, "--output", $conflictOut, "--optimize", "--json")
-            $afterHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $conflictOut).Hash
+            $afterHash = Get-Sha256Hex $conflictOut
             $failures.Add([ordered]@{ name = "existing_target_without_overwrite"; exit_code = $conflictRun.exit_code; expected_exit_code = 5; output_path = "<temp-existing-target>"; target_before_sha256 = $beforeHash; target_after_sha256 = $afterHash; unchanged = ($beforeHash -eq $afterHash); diagnostics = Redact-Diagnostics $conflictRun.stderr; stdout = $conflictRun.stdout })
 
             $memoryOut = Join-Path $tempRoot "memory-limited-output.jpg"
@@ -477,7 +495,7 @@ try {
         schema = "jpegtool-task16-benchmark-v1"
         run_id = $runId
         created_utc = [DateTime]::UtcNow.ToString("o")
-        host = [ordered]@{ os = $osVersion; cpu = $cpuName; logical_processors = $logicalProcessors; total_memory_mib = $totalMemoryMiB }
+        host = [ordered]@{ os = $osVersion; cpu = $cpuName; logical_processors = $logicalProcessors; total_memory_mib = $totalMemoryMiB; free_physical_memory_mib_at_start = $freePhysicalMemoryMiBAtStart }
         tools = $versionInfo
         configuration = [ordered]@{
             build = "Release"
@@ -501,7 +519,7 @@ try {
         failures = $failures
         thread_comparisons = $threadComparisons
         notes = @(
-            "Verbose stage timers cover CLI boundaries for coefficient reading, transforms, chroma basis work, candidate/error screening, count-only trials and final encode/readback/publish. Chroma basis and final publish timers each include multiple internal steps.",
+            "Verbose timers report source IDCT, horizontal/vertical chroma filtering, an exclusive target DCT plus block-packing/basis-bookkeeping residual, candidate/error screening, count-only trials, final encoding, readback verification, and staging/publish. Chroma phase buckets sum to the internally measured basis total; aggregate basis and final-publish timers remain.",
             "Process-wide peak thread count is an OS-level observation; it does not identify Eigen worker threads separately.",
             "CPU percentage is reported relative to one logical core; values above 100 indicate concurrent threads."
         )
@@ -519,7 +537,7 @@ try {
     $markdown.Add("")
     $markdown.Add("- Run ID: ``$runId``")
     $markdown.Add("- Created: ``$($report.created_utc)``")
-    $markdown.Add("- Host: ``$($report.host.cpu)``; $logicalProcessors logical processors; $totalMemoryMiB MiB RAM; ``$osVersion``")
+    $markdown.Add("- Host: ``$($report.host.cpu)``; $logicalProcessors logical processors; $totalMemoryMiB MiB total RAM; $freePhysicalMemoryMiBAtStart MiB free physical RAM at runner start; ``$osVersion``")
     $markdown.Add("- Tools: $($versionInfo.jpegtool); $($versionInfo.cjpeg); $($versionInfo.jpegtran); $($versionInfo.cmake); $($versionInfo.compiler_id) $($versionInfo.compiler_version)")
     $markdown.Add("- Configuration: Release, x64, C++23, ``$($versionInfo.generator)``; $Runs measured run(s) after $Warmups warmup(s); OMP_NUM_THREADS unset vs 1; memory limit $(if ($MemoryLimitMiB -gt 0) { "$MemoryLimitMiB MiB" } else { "not set" }); 10 ms process sampling.")
     $markdown.Add("- Inputs: deterministic NumPy-generated P6 PPM converted by cjpeg Q90 to 4:4:4 JPEG; user samples are accessed in place only and are never copied into this repository.")
@@ -576,7 +594,7 @@ try {
     $markdown.Add("## Availability and interpretation")
     $markdown.Add("")
     $markdown.Add("- Full per-run JSON reports, verbose diagnostics, commands, memory estimates and selected-table information are in ``$([IO.Path]::GetFileName($jsonPath))``.")
-    $markdown.Add("- Verbose stage timers cover coefficient reading, transform planning/apply, the combined IDCT/filter/DCT basis, candidate/error screening, trial encodes, and combined final encode/readback verification/publication. Internal basis and publish substeps are not timed separately.")
+    $markdown.Add("- Verbose stage timers cover coefficient reading, transform planning/apply, source IDCT, horizontal/vertical filtering, the exclusive target DCT plus block-packing/basis-bookkeeping residual, candidate/error screening, trial encodes, final encoding, readback verification, and staging/publish. Chroma phase buckets sum to the internally measured basis total; aggregate basis and final-publish totals remain for comparison.")
     $markdown.Add("- Estimated memory comes from the CLI planner; WorkingSet and process thread counts are sampled externally every 10 ms. Peak process threads do not identify Eigen workers separately. OMP_NUM_THREADS unset vs 1 was compared by exact output and CLI coefficient/table comparison.")
     [IO.File]::WriteAllText($markdownPath, ($markdown -join [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
     Write-Host "JSON: $jsonPath"

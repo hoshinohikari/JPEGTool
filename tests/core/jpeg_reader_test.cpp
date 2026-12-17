@@ -290,6 +290,20 @@ TEST(JpegReader, ReadsWhenTheMemoryBudgetCoversTheEstimatedPeak) {
   ASSERT_TRUE(result.has_value()) << result.error().message;
 }
 
+TEST(JpegReader, MapsResultConstructionBadAllocToResourceLimit) {
+  const auto bytes = make_baseline_444_jpeg();
+  const auto result = jpegtool::read_jpeg(
+      bytes, jpegtool::JpegReadOptions{
+                 .fail_result_allocation_for_testing = true});
+
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code,
+            jpegtool::JpegReadErrorCode::resource_limit);
+  EXPECT_EQ(result.error().message,
+            "Not enough memory to construct the JPEG reader result.");
+  EXPECT_GT(result.error().estimated_memory_bytes, 0U);
+}
+
 TEST(JpegReader, RejectsRgbExtendedSequentialAnd422InputsExplicitly) {
   const auto rgb = jpegtool::read_jpeg(make_rgb_jpeg());
   ASSERT_FALSE(rgb.has_value());

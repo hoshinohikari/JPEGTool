@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -354,13 +355,15 @@ make_horizontal_row(const JpegComponent& component,
                     const JpegQuantizationTable& quantization_table,
                     std::uint32_t source_y, std::uint32_t source_width,
                     std::uint32_t target_width, ChromaFilter filter,
-                    ChromaEdgeRule edge, bool anti_ringing) {
+                    ChromaEdgeRule edge, bool anti_ringing,
+                    ChromaPhaseTimings& timings) {
   std::vector<double> source_row(source_width);
   const std::size_t block_y = source_y / kBlockSize;
   const std::size_t local_y = source_y % kBlockSize;
   const std::size_t block_columns = component.block_columns;
   const Matrix8d& matrix = dct_matrix();
 
+  const auto source_idct_started = std::chrono::steady_clock::now();
   for (std::size_t block_x = 0; block_x < block_columns; ++block_x) {
     const std::size_t block_index = block_y * block_columns + block_x;
     if (block_index >= component.blocks.size()) {
@@ -402,7 +405,13 @@ make_horizontal_row(const JpegComponent& component,
     }
   }
 
+  timings.source_idct_ms += std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() -
+                                source_idct_started)
+                                .count();
+
   std::vector<double> target_row(target_width);
+  const auto horizontal_filter_started = std::chrono::steady_clock::now();
   for (std::uint32_t target_x = 0; target_x < target_width; ++target_x) {
       auto taps = make_filter_taps(target_x, source_width, filter, edge);
     if (!taps) {
@@ -428,13 +437,18 @@ make_horizontal_row(const JpegComponent& component,
     }
     target_row[target_x] = value;
   }
+  timings.horizontal_filter_ms +=
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - horizontal_filter_started)
+          .count();
   return target_row;
 }
 
 [[nodiscard]] std::expected<void, ChromaConversionError> convert_component(
     const JpegComponent& source, const JpegQuantizationTable& source_table,
     ChromaComponentQuantizationBasis& destination,
-    ChromaFilter filter, ChromaEdgeRule edge, bool anti_ringing) {
+    ChromaFilter filter, ChromaEdgeRule edge, bool anti_ringing,
+    ChromaPhaseTimings& timings) {
   const std::uint32_t target_width = destination.sample_width;
   const std::uint32_t target_height = destination.sample_height;
   const std::uint32_t source_width = source.sample_width;
@@ -468,7 +482,7 @@ make_horizontal_row(const JpegComponent& component,
         }
         auto row = make_horizontal_row(source, source_table, source_y,
                                          source_width, target_width, filter,
-                                         edge, anti_ringing);
+                                         edge, anti_ringing, timings);
         if (!row) {
           return std::unexpected(row.error());
         }
@@ -477,6 +491,7 @@ make_horizontal_row(const JpegComponent& component,
 
       std::vector<double>& target_row = sample_rows[local_y];
       target_row.resize(target_width);
+      const auto vertical_filter_started = std::chrono::steady_clock::now();
       for (std::uint32_t target_x = 0; target_x < target_width; ++target_x) {
         double value = 0.0;
           double minimum = std::numeric_limits<double>::infinity();
@@ -499,6 +514,10 @@ make_horizontal_row(const JpegComponent& component,
         }
         target_row[target_x] = value;
       }
+      timings.vertical_filter_ms +=
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - vertical_filter_started)
+              .count();
 
       if (target_y + 1 < target_height) {
           auto next_taps =
@@ -661,6 +680,7 @@ make_chroma_quantization_basis(const JpegImage& image, ChromaFilter filter,
     return std::unexpected(valid.error());
   }
 
+  const auto basis_started = std::chrono::steady_clock::now();
   try {
     ChromaQuantizationBasis basis;
     const std::uint32_t target_width = ceil_half(image.info.width);
@@ -690,11 +710,30 @@ make_chroma_quantization_basis(const JpegImage& image, ChromaFilter filter,
           static_cast<std::size_t>(target_blocks));
       auto converted =
         convert_component(source, source_table, component, filter, edge,
-                          anti_ringing);
+                          anti_ringing, basis.phase_timings);
       if (!converted) {
         return std::unexpected(converted.error());
       }
     }
+    basis.phase_timings.basis_total_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - basis_started)
+            .count();
+    double measured_source_and_filter_ms =
+        basis.phase_timings.source_idct_ms +
+        basis.phase_timings.horizontal_filter_ms +
+        basis.phase_timings.vertical_filter_ms;
+    if (measured_source_and_filter_ms > basis.phase_timings.basis_total_ms &&
+        measured_source_and_filter_ms > 0.0) {
+      const double scale = basis.phase_timings.basis_total_ms /
+                           measured_source_and_filter_ms;
+      basis.phase_timings.source_idct_ms *= scale;
+      basis.phase_timings.horizontal_filter_ms *= scale;
+      basis.phase_timings.vertical_filter_ms *= scale;
+      measured_source_and_filter_ms = basis.phase_timings.basis_total_ms;
+    }
+    basis.phase_timings.target_dct_and_basis_overhead_ms =
+        basis.phase_timings.basis_total_ms - measured_source_and_filter_ms;
     return basis;
   } catch (const std::bad_alloc&) {
     return std::unexpected(error(

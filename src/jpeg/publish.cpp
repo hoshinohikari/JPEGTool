@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <limits>
 #include <new>
 #include <string_view>
@@ -649,6 +650,8 @@ std::expected<PublishResult, PublishError> publish_jpeg(
   }
   const auto& operations = operations_for(options.file_operations, native);
   std::optional<TemporaryFileCleanup> cleanup;
+  const auto publish_started = std::chrono::steady_clock::now();
+  double readback_verification_elapsed_ms = 0.0;
 
   const auto fail = [&](PublishError error)
       -> std::expected<PublishResult, PublishError> {
@@ -739,6 +742,7 @@ std::expected<PublishResult, PublishError> publish_jpeg(
 
     PublishVerification verification = PublishVerification::skipped;
     if (options.verify) {
+      const auto verification_started = std::chrono::steady_clock::now();
       std::optional<std::uint64_t> reader_memory_limit;
       if (options.memory_limit_mib.has_value()) {
         auto limit_bytes = memory_limit_bytes_from_mib(*options.memory_limit_mib);
@@ -809,6 +813,10 @@ std::expected<PublishResult, PublishError> publish_jpeg(
         return fail(verified.error());
       }
       verification = PublishVerification::verified;
+      readback_verification_elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - verification_started)
+              .count();
     }
 
     std::vector<std::string> warnings;
@@ -864,8 +872,20 @@ std::expected<PublishResult, PublishError> publish_jpeg(
     }
     cleanup->release();
 
-    return PublishResult{target, *staged_size, verification,
-                         std::move(warnings)};
+    const double total_publish_elapsed_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - publish_started)
+            .count();
+    return PublishResult{
+        .output_path = target,
+        .bytes_written = *staged_size,
+        .verification = verification,
+        .warnings = std::move(warnings),
+        .readback_verification_elapsed_ms = readback_verification_elapsed_ms,
+        .staging_and_publish_elapsed_ms =
+            std::max(0.0, total_publish_elapsed_ms -
+                              readback_verification_elapsed_ms),
+    };
   } catch (const std::bad_alloc&) {
     return fail(make_error(PublishErrorCode::resource_limit,
                            "Not enough memory to stage or verify the JPEG."));
@@ -896,7 +916,12 @@ std::expected<PublishResult, PublishError> write_and_publish_jpeg(
     return std::unexpected(std::move(error));
   }
 
+  const auto encode_started = std::chrono::steady_clock::now();
   auto encoded = write_jpeg_coefficients(metadata->image, write_options);
+  const double final_encode_elapsed_ms =
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - encode_started)
+          .count();
   if (!encoded) {
     auto error = make_error(PublishErrorCode::encoding_failure,
                             "JPEG encoding failed: " + encoded.error().message);
@@ -920,6 +945,7 @@ std::expected<PublishResult, PublishError> write_and_publish_jpeg(
   auto result = publish_jpeg(input, target, *encoded, expected,
                              std::move(publish_options));
   if (result) {
+    result->final_encode_elapsed_ms = final_encode_elapsed_ms;
     for (const auto& warning : metadata->warnings) {
       result->warnings.push_back(warning.message);
     }

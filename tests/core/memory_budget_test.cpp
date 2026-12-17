@@ -164,4 +164,36 @@ TEST(MemoryBudget, ReaderPeakSumsTheKnownLiveAllocations) {
   EXPECT_EQ(estimate->estimated_memory_bytes, 44U);
 }
 
+TEST(MemoryBudget, CandidateAnalysisAndVerificationStagesHonorExactLimits) {
+  for (const jpegtool::MemoryStage stage :
+       {jpegtool::MemoryStage::candidate_search,
+        jpegtool::MemoryStage::analysis,
+        jpegtool::MemoryStage::verification}) {
+    SCOPED_TRACE(jpegtool::memory_stage_name(stage));
+    std::array<jpegtool::MemoryAllocationEstimate, 2> allocations{{
+        {.name = "retained inputs", .bytes = kMiB - 128},
+        {.name = "stage workspace", .bytes = 128},
+    }};
+    const std::array<jpegtool::MemoryStageRequest, 1> stages{{
+        {.stage = stage, .live_allocations = allocations},
+    }};
+
+    const auto exact = jpegtool::plan_memory_budget(stages, 1);
+    ASSERT_TRUE(exact.has_value())
+        << (exact.has_value() ? "" : exact.error().message);
+    ASSERT_EQ(exact->stages.size(), 1U);
+    EXPECT_EQ(exact->stages[0].estimated_memory_bytes, kMiB);
+    ASSERT_TRUE(exact->peak_stage.has_value());
+    EXPECT_EQ(*exact->peak_stage, stage);
+
+    allocations[1].bytes = 129;
+    const auto over = jpegtool::plan_memory_budget(stages, 1);
+    ASSERT_FALSE(over.has_value());
+    EXPECT_EQ(over.error().code,
+              jpegtool::MemoryBudgetErrorCode::resource_limit);
+    EXPECT_EQ(over.error().stage, stage);
+    EXPECT_EQ(over.error().estimated_memory_bytes, kMiB + 1);
+  }
+}
+
 }  // namespace

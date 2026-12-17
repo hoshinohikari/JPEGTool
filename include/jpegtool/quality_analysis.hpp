@@ -114,6 +114,13 @@ struct QualityAnalysisOptions {
   std::optional<std::uint64_t> memory_limit_bytes;
 };
 
+// Estimates the concurrent decoded-frame, row, region, and ICC workspace used
+// by analyze_jpeg_quality for the requested dimensions.
+[[nodiscard]] std::expected<std::uint64_t, QualityAnalysisError>
+quality_analysis_workspace_memory_bytes(std::uint32_t width,
+                                         std::uint32_t height,
+                                         std::uint32_t local_region_size = 16);
+
 // Decodes both JPEGs with the same libjpeg-turbo YCbCr upsampler, transforms
 // each image through its own ICC profile (or assumed sRGB) and compares them
 // in sRGB and CIE Lab D50. This analysis never changes either JPEG.

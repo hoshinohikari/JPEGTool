@@ -4,6 +4,7 @@
 #include <expected>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "jpegtool/coefficient_compare.hpp"
@@ -23,6 +24,43 @@ enum class DirectionTransform : std::uint8_t {
   transverse = 7,
   rotate_270_cw = 8,
 };
+
+[[nodiscard]] constexpr bool direction_transform_is_valid(
+    DirectionTransform transform) noexcept {
+  const auto value = static_cast<std::uint8_t>(transform);
+  return value >= static_cast<std::uint8_t>(DirectionTransform::identity) &&
+         value <= static_cast<std::uint8_t>(DirectionTransform::rotate_270_cw);
+}
+
+[[nodiscard]] constexpr bool direction_transform_swaps_axes(
+    DirectionTransform transform) noexcept {
+  const auto value = static_cast<std::uint8_t>(transform);
+  return value >= static_cast<std::uint8_t>(DirectionTransform::transpose) &&
+         value <= static_cast<std::uint8_t>(DirectionTransform::rotate_270_cw);
+}
+
+[[nodiscard]] constexpr std::string_view direction_transform_name(
+    DirectionTransform transform) noexcept {
+  switch (transform) {
+    case DirectionTransform::identity:
+      return "identity";
+    case DirectionTransform::flip_horizontal:
+      return "flip_horizontal";
+    case DirectionTransform::rotate_180:
+      return "rotate_180";
+    case DirectionTransform::flip_vertical:
+      return "flip_vertical";
+    case DirectionTransform::transpose:
+      return "transpose";
+    case DirectionTransform::rotate_90_cw:
+      return "rotate_90_cw";
+    case DirectionTransform::transverse:
+      return "transverse";
+    case DirectionTransform::rotate_270_cw:
+      return "rotate_270_cw";
+  }
+  return "unknown";
+}
 
 enum class DirectionReference { display, stored };
 

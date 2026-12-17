@@ -382,6 +382,18 @@ jpegtool::JpegImage make_image(bool little_endian) {
   return image;
 }
 
+jpegtool::JpegMarker make_jfif_thumbnail_marker() {
+  std::vector<std::uint8_t> data{
+      'J', 'F', 'I', 'F', 0, 1, 2, 1, 0, 72, 0, 36, 2, 1,
+      255, 0, 0, 0, 255, 0};
+  return jpegtool::JpegMarker{
+      .code = 0xe0,
+      .sequence = 1,
+      .original_data_length = static_cast<std::uint32_t>(data.size()),
+      .data = std::move(data),
+  };
+}
+
 }  // namespace
 
 TEST(MetadataPreparation, UpdatesExistingExifDimensionsInBothByteOrders) {
@@ -449,6 +461,71 @@ TEST(MetadataPreparation, NormalizesExifOrientationForIdentityIntent) {
   EXPECT_EQ(orientation->orientation, 1U);
   EXPECT_EQ(result->image.info.width, source.info.width);
   EXPECT_EQ(result->image.info.height, source.info.height);
+}
+
+TEST(MetadataPreparation, RemovesJfifRgbThumbnailDuringPixelTransform) {
+  jpegtool::JpegImage source = make_image(true);
+  source.markers.push_back(make_jfif_thumbnail_marker());
+  jpegtool::JpegImage transformed = source;
+  transformed.info.width = 300;
+  transformed.info.height = 400;
+
+  const auto result = jpegtool::prepare_metadata_for_write(
+      source, transformed,
+      {.direction = jpegtool::DirectionTransform::rotate_90_cw});
+
+  ASSERT_TRUE(result.has_value())
+      << (result.has_value() ? "" : result.error().message);
+  const auto& jfif = result->image.markers[1];
+  ASSERT_EQ(jfif.data.size(), 14U);
+  EXPECT_EQ(jfif.data[8], 0U);
+  EXPECT_EQ(jfif.data[9], 36U);
+  EXPECT_EQ(jfif.data[10], 0U);
+  EXPECT_EQ(jfif.data[11], 72U);
+  EXPECT_EQ(jfif.data[12], 0U);
+  EXPECT_EQ(jfif.data[13], 0U);
+  EXPECT_EQ(jfif.original_data_length, 14U);
+  ASSERT_EQ(result->warnings.size(), 1U);
+  EXPECT_EQ(result->warnings[0].code,
+            jpegtool::MetadataWarningCode::stale_thumbnail_removed);
+  EXPECT_EQ(result->warnings[0].marker_code, 0xe0);
+}
+
+TEST(MetadataPreparation, PreservesJfifRgbThumbnailForIdentityIntent) {
+  jpegtool::JpegImage source = make_image(true);
+  source.markers.push_back(make_jfif_thumbnail_marker());
+
+  const auto result = jpegtool::prepare_metadata_for_write(
+      source, source,
+      {.direction = jpegtool::DirectionTransform::identity,
+       .normalize_orientation = true});
+
+  ASSERT_TRUE(result.has_value())
+      << (result.has_value() ? "" : result.error().message);
+  ASSERT_EQ(result->image.markers.size(), 2U);
+  EXPECT_EQ(result->image.markers[1].data, source.markers[1].data);
+  EXPECT_EQ(result->image.markers[1].original_data_length,
+            source.markers[1].original_data_length);
+  EXPECT_TRUE(result->warnings.empty());
+}
+
+TEST(MetadataPreparation, RejectsMalformedJfifRgbThumbnailDuringTransform) {
+  jpegtool::JpegImage source = make_image(true);
+  jpegtool::JpegMarker jfif = make_jfif_thumbnail_marker();
+  jfif.data.pop_back();
+  jfif.original_data_length = static_cast<std::uint32_t>(jfif.data.size());
+  source.markers.push_back(std::move(jfif));
+  jpegtool::JpegImage transformed = source;
+  transformed.info.width = 300;
+  transformed.info.height = 400;
+
+  const auto result = jpegtool::prepare_metadata_for_write(
+      source, transformed,
+      {.direction = jpegtool::DirectionTransform::rotate_90_cw});
+
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code, jpegtool::MetadataErrorCode::invalid_marker);
+  EXPECT_EQ(result.error().marker_code, 0xe0);
 }
 
 TEST(MetadataPreparation, RejectsAnInvalidReferencedExifDirectoryOffset) {

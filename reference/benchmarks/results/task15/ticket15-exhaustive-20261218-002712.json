@@ -1,0 +1,2022 @@
+{
+  "date": "2026-12-18T00:27:19",
+  "python_version": "3.11.3",
+  "platform": "Windows-10-10.0.26340-SP0",
+  "synthetic_fixture_count": 5,
+  "real_fixture_count": 1,
+  "real_source_policy": "Read directly; no source photo or derived crop is written to version control.",
+  "selection_policy": "Exhaustive counts are analysis only and are not used by the product selection path.",
+  "results": [
+    {
+      "width": 256,
+      "height": 192,
+      "filter": "lanczos3",
+      "rmse_slack": 0.25,
+      "block_max_slack": 2.0,
+      "sample_error_increment_limit": 3.0,
+      "eligible_pair_count": 144,
+      "bounded_trial_count": 8,
+      "exhaustively_counted_pair_count": 144,
+      "counted_outside_bounded_budget": 136,
+      "bounded_winner_pair_index": 0,
+      "bounded_winner_bytes": 34055,
+      "bounded_minimum_bytes": 34055,
+      "exhaustive_winner_pair_index": 0,
+      "exhaustive_winner_bytes": 34055,
+      "exhaustive_minimum_bytes": 34055,
+      "missed_minimum": false,
+      "missed_in_band_winner": false,
+      "q100_bytes": 34055,
+      "pairs": [
+        {
+          "pair_index": 0,
+          "estimated_entropy_cost": 3072,
+          "is_q100": true,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 1,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 2,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 3,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 4,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 5,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 6,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 7,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 8,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 9,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 10,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 11,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 12,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 13,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 14,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 15,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 16,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 17,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 18,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 19,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 20,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 21,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 22,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 23,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 24,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 25,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 26,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 27,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 28,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 29,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 30,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 31,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 32,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 33,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 34,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 35,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 36,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 37,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 38,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 39,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 40,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 41,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 42,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 43,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 44,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 45,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 46,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 47,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 48,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 49,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 50,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 51,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 52,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 53,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 54,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 55,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 56,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 57,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 58,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 59,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 60,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 61,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 62,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 63,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 64,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 65,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 66,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 67,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 68,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 69,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 70,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 71,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 72,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 73,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 74,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 75,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 76,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 77,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 78,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 79,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 80,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 81,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 82,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 83,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 84,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 85,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 86,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 87,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 88,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 89,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 90,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 91,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 92,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 93,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 94,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 95,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 96,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 97,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 98,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 99,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 100,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 101,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 102,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 103,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 104,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 105,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 106,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 107,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 108,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 109,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 110,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 111,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 112,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 113,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 114,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 115,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 116,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 117,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 118,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 119,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 120,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 121,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 122,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 123,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 124,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 125,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 126,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 127,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 128,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 129,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 130,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        },
+        {
+          "pair_index": 131,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 132,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 133,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 134,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 135,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 136,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 137,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 138,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 139,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 140,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 141,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 142,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34124
+        },
+        {
+          "pair_index": 143,
+          "estimated_entropy_cost": 3072,
+          "is_q100": false,
+          "encoded_bytes": 34055
+        }
+      ],
+      "rgb_to_jpeg_q100_control_bytes": 73260,
+      "coefficient_q100_bytes": 34055,
+      "rgb_control_y_differing_coefficients": 48550,
+      "coefficient_q100_y_differing_coefficients": 0,
+      "file_sizes": {
+        "input_444": 37517,
+        "coefficient_q100_420": 34055,
+        "bounded_winner_420": 34055,
+        "exhaustive_winner_420": 34055,
+        "rgb_to_jpeg_q100_control_420": 73260
+      },
+      "review_crop_pngs": [
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\neutral-gradient\\source-rgb.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\neutral-gradient\\q100-coefficient-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\neutral-gradient\\bounded-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\neutral-gradient\\exhaustive-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\neutral-gradient\\rgb-q100-control.png"
+      ],
+      "fixture": {
+        "label": "neutral-gradient",
+        "kind": "synthetic",
+        "width": 256,
+        "height": 192,
+        "source_dimensions": {
+          "width": 256,
+          "height": 192
+        },
+        "crop_origin": null,
+        "source_sampling": null,
+        "source_info_status": null,
+        "review_crop": {
+          "x": 32,
+          "y": 32,
+          "width": 192,
+          "height": 128
+        }
+      }
+    },
+    {
+      "width": 256,
+      "height": 192,
+      "filter": "lanczos3",
+      "rmse_slack": 0.25,
+      "block_max_slack": 2.0,
+      "sample_error_increment_limit": 3.0,
+      "eligible_pair_count": 64,
+      "bounded_trial_count": 8,
+      "exhaustively_counted_pair_count": 64,
+      "counted_outside_bounded_budget": 56,
+      "bounded_winner_pair_index": 27,
+      "bounded_winner_bytes": 892,
+      "bounded_minimum_bytes": 892,
+      "exhaustive_winner_pair_index": 27,
+      "exhaustive_winner_bytes": 892,
+      "exhaustive_minimum_bytes": 892,
+      "missed_minimum": false,
+      "missed_in_band_winner": false,
+      "q100_bytes": 1005,
+      "pairs": [
+        {
+          "pair_index": 0,
+          "estimated_entropy_cost": 6381,
+          "is_q100": true,
+          "encoded_bytes": 1005
+        },
+        {
+          "pair_index": 1,
+          "estimated_entropy_cost": 6189,
+          "is_q100": false,
+          "encoded_bytes": 1084
+        },
+        {
+          "pair_index": 2,
+          "estimated_entropy_cost": 6165,
+          "is_q100": false,
+          "encoded_bytes": 1084
+        },
+        {
+          "pair_index": 3,
+          "estimated_entropy_cost": 5829,
+          "is_q100": false,
+          "encoded_bytes": 1062
+        },
+        {
+          "pair_index": 4,
+          "estimated_entropy_cost": 6285,
+          "is_q100": false,
+          "encoded_bytes": 1089
+        },
+        {
+          "pair_index": 5,
+          "estimated_entropy_cost": 6165,
+          "is_q100": false,
+          "encoded_bytes": 1084
+        },
+        {
+          "pair_index": 6,
+          "estimated_entropy_cost": 6021,
+          "is_q100": false,
+          "encoded_bytes": 1076
+        },
+        {
+          "pair_index": 7,
+          "estimated_entropy_cost": 6165,
+          "is_q100": false,
+          "encoded_bytes": 1084
+        },
+        {
+          "pair_index": 8,
+          "estimated_entropy_cost": 6213,
+          "is_q100": false,
+          "encoded_bytes": 1080
+        },
+        {
+          "pair_index": 9,
+          "estimated_entropy_cost": 6021,
+          "is_q100": false,
+          "encoded_bytes": 973
+        },
+        {
+          "pair_index": 10,
+          "estimated_entropy_cost": 5997,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 11,
+          "estimated_entropy_cost": 5661,
+          "is_q100": false,
+          "encoded_bytes": 1041
+        },
+        {
+          "pair_index": 12,
+          "estimated_entropy_cost": 6117,
+          "is_q100": false,
+          "encoded_bytes": 1068
+        },
+        {
+          "pair_index": 13,
+          "estimated_entropy_cost": 5997,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 14,
+          "estimated_entropy_cost": 5853,
+          "is_q100": false,
+          "encoded_bytes": 1055
+        },
+        {
+          "pair_index": 15,
+          "estimated_entropy_cost": 5997,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 16,
+          "estimated_entropy_cost": 6165,
+          "is_q100": false,
+          "encoded_bytes": 1084
+        },
+        {
+          "pair_index": 17,
+          "estimated_entropy_cost": 5973,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 18,
+          "estimated_entropy_cost": 5949,
+          "is_q100": false,
+          "encoded_bytes": 983
+        },
+        {
+          "pair_index": 19,
+          "estimated_entropy_cost": 5613,
+          "is_q100": false,
+          "encoded_bytes": 1038
+        },
+        {
+          "pair_index": 20,
+          "estimated_entropy_cost": 6069,
+          "is_q100": false,
+          "encoded_bytes": 1075
+        },
+        {
+          "pair_index": 21,
+          "estimated_entropy_cost": 5949,
+          "is_q100": false,
+          "encoded_bytes": 1052
+        },
+        {
+          "pair_index": 22,
+          "estimated_entropy_cost": 5805,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 23,
+          "estimated_entropy_cost": 5949,
+          "is_q100": false,
+          "encoded_bytes": 1052
+        },
+        {
+          "pair_index": 24,
+          "estimated_entropy_cost": 5829,
+          "is_q100": false,
+          "encoded_bytes": 1062
+        },
+        {
+          "pair_index": 25,
+          "estimated_entropy_cost": 5637,
+          "is_q100": false,
+          "encoded_bytes": 1041
+        },
+        {
+          "pair_index": 26,
+          "estimated_entropy_cost": 5613,
+          "is_q100": false,
+          "encoded_bytes": 1038
+        },
+        {
+          "pair_index": 27,
+          "estimated_entropy_cost": 5277,
+          "is_q100": false,
+          "encoded_bytes": 892
+        },
+        {
+          "pair_index": 28,
+          "estimated_entropy_cost": 5733,
+          "is_q100": false,
+          "encoded_bytes": 1053
+        },
+        {
+          "pair_index": 29,
+          "estimated_entropy_cost": 5613,
+          "is_q100": false,
+          "encoded_bytes": 1038
+        },
+        {
+          "pair_index": 30,
+          "estimated_entropy_cost": 5469,
+          "is_q100": false,
+          "encoded_bytes": 996
+        },
+        {
+          "pair_index": 31,
+          "estimated_entropy_cost": 5613,
+          "is_q100": false,
+          "encoded_bytes": 1038
+        },
+        {
+          "pair_index": 32,
+          "estimated_entropy_cost": 6285,
+          "is_q100": false,
+          "encoded_bytes": 1089
+        },
+        {
+          "pair_index": 33,
+          "estimated_entropy_cost": 6093,
+          "is_q100": false,
+          "encoded_bytes": 1075
+        },
+        {
+          "pair_index": 34,
+          "estimated_entropy_cost": 6069,
+          "is_q100": false,
+          "encoded_bytes": 1075
+        },
+        {
+          "pair_index": 35,
+          "estimated_entropy_cost": 5733,
+          "is_q100": false,
+          "encoded_bytes": 1053
+        },
+        {
+          "pair_index": 36,
+          "estimated_entropy_cost": 6189,
+          "is_q100": false,
+          "encoded_bytes": 1000
+        },
+        {
+          "pair_index": 37,
+          "estimated_entropy_cost": 6069,
+          "is_q100": false,
+          "encoded_bytes": 1075
+        },
+        {
+          "pair_index": 38,
+          "estimated_entropy_cost": 5925,
+          "is_q100": false,
+          "encoded_bytes": 1067
+        },
+        {
+          "pair_index": 39,
+          "estimated_entropy_cost": 6069,
+          "is_q100": false,
+          "encoded_bytes": 1075
+        },
+        {
+          "pair_index": 40,
+          "estimated_entropy_cost": 6165,
+          "is_q100": false,
+          "encoded_bytes": 1084
+        },
+        {
+          "pair_index": 41,
+          "estimated_entropy_cost": 5973,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 42,
+          "estimated_entropy_cost": 5949,
+          "is_q100": false,
+          "encoded_bytes": 1052
+        },
+        {
+          "pair_index": 43,
+          "estimated_entropy_cost": 5613,
+          "is_q100": false,
+          "encoded_bytes": 1038
+        },
+        {
+          "pair_index": 44,
+          "estimated_entropy_cost": 6069,
+          "is_q100": false,
+          "encoded_bytes": 1075
+        },
+        {
+          "pair_index": 45,
+          "estimated_entropy_cost": 5949,
+          "is_q100": false,
+          "encoded_bytes": 983
+        },
+        {
+          "pair_index": 46,
+          "estimated_entropy_cost": 5805,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 47,
+          "estimated_entropy_cost": 5949,
+          "is_q100": false,
+          "encoded_bytes": 1052
+        },
+        {
+          "pair_index": 48,
+          "estimated_entropy_cost": 6021,
+          "is_q100": false,
+          "encoded_bytes": 1076
+        },
+        {
+          "pair_index": 49,
+          "estimated_entropy_cost": 5829,
+          "is_q100": false,
+          "encoded_bytes": 1052
+        },
+        {
+          "pair_index": 50,
+          "estimated_entropy_cost": 5805,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 51,
+          "estimated_entropy_cost": 5469,
+          "is_q100": false,
+          "encoded_bytes": 996
+        },
+        {
+          "pair_index": 52,
+          "estimated_entropy_cost": 5925,
+          "is_q100": false,
+          "encoded_bytes": 1067
+        },
+        {
+          "pair_index": 53,
+          "estimated_entropy_cost": 5805,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 54,
+          "estimated_entropy_cost": 5661,
+          "is_q100": false,
+          "encoded_bytes": 934
+        },
+        {
+          "pair_index": 55,
+          "estimated_entropy_cost": 5805,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 56,
+          "estimated_entropy_cost": 6165,
+          "is_q100": false,
+          "encoded_bytes": 1084
+        },
+        {
+          "pair_index": 57,
+          "estimated_entropy_cost": 5973,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 58,
+          "estimated_entropy_cost": 5949,
+          "is_q100": false,
+          "encoded_bytes": 1052
+        },
+        {
+          "pair_index": 59,
+          "estimated_entropy_cost": 5613,
+          "is_q100": false,
+          "encoded_bytes": 1038
+        },
+        {
+          "pair_index": 60,
+          "estimated_entropy_cost": 6069,
+          "is_q100": false,
+          "encoded_bytes": 1075
+        },
+        {
+          "pair_index": 61,
+          "estimated_entropy_cost": 5949,
+          "is_q100": false,
+          "encoded_bytes": 1052
+        },
+        {
+          "pair_index": 62,
+          "estimated_entropy_cost": 5805,
+          "is_q100": false,
+          "encoded_bytes": 1049
+        },
+        {
+          "pair_index": 63,
+          "estimated_entropy_cost": 5949,
+          "is_q100": false,
+          "encoded_bytes": 983
+        }
+      ],
+      "rgb_to_jpeg_q100_control_bytes": 1577,
+      "coefficient_q100_bytes": 1005,
+      "rgb_control_y_differing_coefficients": 768,
+      "coefficient_q100_y_differing_coefficients": 0,
+      "file_sizes": {
+        "input_444": 2245,
+        "coefficient_q100_420": 1005,
+        "bounded_winner_420": 892,
+        "exhaustive_winner_420": 892,
+        "rgb_to_jpeg_q100_control_420": 1577
+      },
+      "review_crop_pngs": [
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\saturated-edge\\source-rgb.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\saturated-edge\\q100-coefficient-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\saturated-edge\\bounded-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\saturated-edge\\exhaustive-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\saturated-edge\\rgb-q100-control.png"
+      ],
+      "fixture": {
+        "label": "saturated-edge",
+        "kind": "synthetic",
+        "width": 256,
+        "height": 192,
+        "source_dimensions": {
+          "width": 256,
+          "height": 192
+        },
+        "crop_origin": null,
+        "source_sampling": null,
+        "source_info_status": null,
+        "review_crop": {
+          "x": 32,
+          "y": 32,
+          "width": 192,
+          "height": 128
+        }
+      }
+    },
+    {
+      "width": 256,
+      "height": 192,
+      "filter": "lanczos3",
+      "rmse_slack": 0.25,
+      "block_max_slack": 2.0,
+      "sample_error_increment_limit": 3.0,
+      "eligible_pair_count": 4,
+      "bounded_trial_count": 4,
+      "exhaustively_counted_pair_count": 4,
+      "counted_outside_bounded_budget": 0,
+      "bounded_winner_pair_index": 3,
+      "bounded_winner_bytes": 16272,
+      "bounded_minimum_bytes": 16272,
+      "exhaustive_winner_pair_index": 3,
+      "exhaustive_winner_bytes": 16272,
+      "exhaustive_minimum_bytes": 16272,
+      "missed_minimum": false,
+      "missed_in_band_winner": false,
+      "q100_bytes": 18081,
+      "pairs": [
+        {
+          "pair_index": 0,
+          "estimated_entropy_cost": 139608,
+          "is_q100": true,
+          "encoded_bytes": 18081
+        },
+        {
+          "pair_index": 1,
+          "estimated_entropy_cost": 131784,
+          "is_q100": false,
+          "encoded_bytes": 17363
+        },
+        {
+          "pair_index": 2,
+          "estimated_entropy_cost": 131938,
+          "is_q100": false,
+          "encoded_bytes": 17135
+        },
+        {
+          "pair_index": 3,
+          "estimated_entropy_cost": 124114,
+          "is_q100": false,
+          "encoded_bytes": 16272
+        }
+      ],
+      "rgb_to_jpeg_q100_control_bytes": 23888,
+      "coefficient_q100_bytes": 18081,
+      "rgb_control_y_differing_coefficients": 768,
+      "coefficient_q100_y_differing_coefficients": 0,
+      "file_sizes": {
+        "input_444": 6307,
+        "coefficient_q100_420": 18081,
+        "bounded_winner_420": 16272,
+        "exhaustive_winner_420": 16272,
+        "rgb_to_jpeg_q100_control_420": 23888
+      },
+      "review_crop_pngs": [
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\checkerboard\\source-rgb.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\checkerboard\\q100-coefficient-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\checkerboard\\bounded-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\checkerboard\\exhaustive-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\checkerboard\\rgb-q100-control.png"
+      ],
+      "fixture": {
+        "label": "checkerboard",
+        "kind": "synthetic",
+        "width": 256,
+        "height": 192,
+        "source_dimensions": {
+          "width": 256,
+          "height": 192
+        },
+        "crop_origin": null,
+        "source_sampling": null,
+        "source_info_status": null,
+        "review_crop": {
+          "x": 32,
+          "y": 32,
+          "width": 192,
+          "height": 128
+        }
+      }
+    },
+    {
+      "width": 256,
+      "height": 192,
+      "filter": "lanczos3",
+      "rmse_slack": 0.25,
+      "block_max_slack": 2.0,
+      "sample_error_increment_limit": 3.0,
+      "eligible_pair_count": 4,
+      "bounded_trial_count": 4,
+      "exhaustively_counted_pair_count": 4,
+      "counted_outside_bounded_budget": 0,
+      "bounded_winner_pair_index": 3,
+      "bounded_winner_bytes": 22233,
+      "bounded_minimum_bytes": 22233,
+      "exhaustive_winner_pair_index": 3,
+      "exhaustive_winner_bytes": 22233,
+      "exhaustive_minimum_bytes": 22233,
+      "missed_minimum": false,
+      "missed_in_band_winner": false,
+      "q100_bytes": 23624,
+      "pairs": [
+        {
+          "pair_index": 0,
+          "estimated_entropy_cost": 94940,
+          "is_q100": true,
+          "encoded_bytes": 23624
+        },
+        {
+          "pair_index": 1,
+          "estimated_entropy_cost": 90192,
+          "is_q100": false,
+          "encoded_bytes": 22809
+        },
+        {
+          "pair_index": 2,
+          "estimated_entropy_cost": 90424,
+          "is_q100": false,
+          "encoded_bytes": 23242
+        },
+        {
+          "pair_index": 3,
+          "estimated_entropy_cost": 85676,
+          "is_q100": false,
+          "encoded_bytes": 22233
+        }
+      ],
+      "rgb_to_jpeg_q100_control_bytes": 60057,
+      "coefficient_q100_bytes": 23624,
+      "rgb_control_y_differing_coefficients": 21248,
+      "coefficient_q100_y_differing_coefficients": 0,
+      "file_sizes": {
+        "input_444": 59861,
+        "coefficient_q100_420": 23624,
+        "bounded_winner_420": 22233,
+        "exhaustive_winner_420": 22233,
+        "rgb_to_jpeg_q100_control_420": 60057
+      },
+      "review_crop_pngs": [
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\fine-lines\\source-rgb.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\fine-lines\\q100-coefficient-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\fine-lines\\bounded-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\fine-lines\\exhaustive-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\fine-lines\\rgb-q100-control.png"
+      ],
+      "fixture": {
+        "label": "fine-lines",
+        "kind": "synthetic",
+        "width": 256,
+        "height": 192,
+        "source_dimensions": {
+          "width": 256,
+          "height": 192
+        },
+        "crop_origin": null,
+        "source_sampling": null,
+        "source_info_status": null,
+        "review_crop": {
+          "x": 32,
+          "y": 32,
+          "width": 192,
+          "height": 128
+        }
+      }
+    },
+    {
+      "width": 256,
+      "height": 192,
+      "filter": "lanczos3",
+      "rmse_slack": 0.25,
+      "block_max_slack": 2.0,
+      "sample_error_increment_limit": 3.0,
+      "eligible_pair_count": 49,
+      "bounded_trial_count": 8,
+      "exhaustively_counted_pair_count": 49,
+      "counted_outside_bounded_budget": 41,
+      "bounded_winner_pair_index": 48,
+      "bounded_winner_bytes": 1286,
+      "bounded_minimum_bytes": 1286,
+      "exhaustive_winner_pair_index": 48,
+      "exhaustive_winner_bytes": 1286,
+      "exhaustive_minimum_bytes": 1286,
+      "missed_minimum": false,
+      "missed_in_band_winner": false,
+      "q100_bytes": 1515,
+      "pairs": [
+        {
+          "pair_index": 0,
+          "estimated_entropy_cost": 9053,
+          "is_q100": true,
+          "encoded_bytes": 1515
+        },
+        {
+          "pair_index": 1,
+          "estimated_entropy_cost": 8745,
+          "is_q100": false,
+          "encoded_bytes": 1562
+        },
+        {
+          "pair_index": 2,
+          "estimated_entropy_cost": 8513,
+          "is_q100": false,
+          "encoded_bytes": 1533
+        },
+        {
+          "pair_index": 3,
+          "estimated_entropy_cost": 8869,
+          "is_q100": false,
+          "encoded_bytes": 1578
+        },
+        {
+          "pair_index": 4,
+          "estimated_entropy_cost": 8549,
+          "is_q100": false,
+          "encoded_bytes": 1530
+        },
+        {
+          "pair_index": 5,
+          "estimated_entropy_cost": 8549,
+          "is_q100": false,
+          "encoded_bytes": 1530
+        },
+        {
+          "pair_index": 6,
+          "estimated_entropy_cost": 8421,
+          "is_q100": false,
+          "encoded_bytes": 1517
+        },
+        {
+          "pair_index": 7,
+          "estimated_entropy_cost": 8593,
+          "is_q100": false,
+          "encoded_bytes": 1539
+        },
+        {
+          "pair_index": 8,
+          "estimated_entropy_cost": 8285,
+          "is_q100": false,
+          "encoded_bytes": 1421
+        },
+        {
+          "pair_index": 9,
+          "estimated_entropy_cost": 8053,
+          "is_q100": false,
+          "encoded_bytes": 1462
+        },
+        {
+          "pair_index": 10,
+          "estimated_entropy_cost": 8409,
+          "is_q100": false,
+          "encoded_bytes": 1510
+        },
+        {
+          "pair_index": 11,
+          "estimated_entropy_cost": 8089,
+          "is_q100": false,
+          "encoded_bytes": 1471
+        },
+        {
+          "pair_index": 12,
+          "estimated_entropy_cost": 8089,
+          "is_q100": false,
+          "encoded_bytes": 1471
+        },
+        {
+          "pair_index": 13,
+          "estimated_entropy_cost": 7961,
+          "is_q100": false,
+          "encoded_bytes": 1442
+        },
+        {
+          "pair_index": 14,
+          "estimated_entropy_cost": 8349,
+          "is_q100": false,
+          "encoded_bytes": 1501
+        },
+        {
+          "pair_index": 15,
+          "estimated_entropy_cost": 8041,
+          "is_q100": false,
+          "encoded_bytes": 1455
+        },
+        {
+          "pair_index": 16,
+          "estimated_entropy_cost": 7809,
+          "is_q100": false,
+          "encoded_bytes": 1329
+        },
+        {
+          "pair_index": 17,
+          "estimated_entropy_cost": 8165,
+          "is_q100": false,
+          "encoded_bytes": 1468
+        },
+        {
+          "pair_index": 18,
+          "estimated_entropy_cost": 7845,
+          "is_q100": false,
+          "encoded_bytes": 1404
+        },
+        {
+          "pair_index": 19,
+          "estimated_entropy_cost": 7845,
+          "is_q100": false,
+          "encoded_bytes": 1404
+        },
+        {
+          "pair_index": 20,
+          "estimated_entropy_cost": 7717,
+          "is_q100": false,
+          "encoded_bytes": 1382
+        },
+        {
+          "pair_index": 21,
+          "estimated_entropy_cost": 8663,
+          "is_q100": false,
+          "encoded_bytes": 1533
+        },
+        {
+          "pair_index": 22,
+          "estimated_entropy_cost": 8355,
+          "is_q100": false,
+          "encoded_bytes": 1495
+        },
+        {
+          "pair_index": 23,
+          "estimated_entropy_cost": 8123,
+          "is_q100": false,
+          "encoded_bytes": 1477
+        },
+        {
+          "pair_index": 24,
+          "estimated_entropy_cost": 8479,
+          "is_q100": false,
+          "encoded_bytes": 1436
+        },
+        {
+          "pair_index": 25,
+          "estimated_entropy_cost": 8159,
+          "is_q100": false,
+          "encoded_bytes": 1476
+        },
+        {
+          "pair_index": 26,
+          "estimated_entropy_cost": 8159,
+          "is_q100": false,
+          "encoded_bytes": 1476
+        },
+        {
+          "pair_index": 27,
+          "estimated_entropy_cost": 8031,
+          "is_q100": false,
+          "encoded_bytes": 1460
+        },
+        {
+          "pair_index": 28,
+          "estimated_entropy_cost": 8377,
+          "is_q100": false,
+          "encoded_bytes": 1503
+        },
+        {
+          "pair_index": 29,
+          "estimated_entropy_cost": 8069,
+          "is_q100": false,
+          "encoded_bytes": 1456
+        },
+        {
+          "pair_index": 30,
+          "estimated_entropy_cost": 7837,
+          "is_q100": false,
+          "encoded_bytes": 1413
+        },
+        {
+          "pair_index": 31,
+          "estimated_entropy_cost": 8193,
+          "is_q100": false,
+          "encoded_bytes": 1472
+        },
+        {
+          "pair_index": 32,
+          "estimated_entropy_cost": 7873,
+          "is_q100": false,
+          "encoded_bytes": 1347
+        },
+        {
+          "pair_index": 33,
+          "estimated_entropy_cost": 7873,
+          "is_q100": false,
+          "encoded_bytes": 1416
+        },
+        {
+          "pair_index": 34,
+          "estimated_entropy_cost": 7745,
+          "is_q100": false,
+          "encoded_bytes": 1399
+        },
+        {
+          "pair_index": 35,
+          "estimated_entropy_cost": 8377,
+          "is_q100": false,
+          "encoded_bytes": 1503
+        },
+        {
+          "pair_index": 36,
+          "estimated_entropy_cost": 8069,
+          "is_q100": false,
+          "encoded_bytes": 1456
+        },
+        {
+          "pair_index": 37,
+          "estimated_entropy_cost": 7837,
+          "is_q100": false,
+          "encoded_bytes": 1413
+        },
+        {
+          "pair_index": 38,
+          "estimated_entropy_cost": 8193,
+          "is_q100": false,
+          "encoded_bytes": 1472
+        },
+        {
+          "pair_index": 39,
+          "estimated_entropy_cost": 7873,
+          "is_q100": false,
+          "encoded_bytes": 1416
+        },
+        {
+          "pair_index": 40,
+          "estimated_entropy_cost": 7873,
+          "is_q100": false,
+          "encoded_bytes": 1347
+        },
+        {
+          "pair_index": 41,
+          "estimated_entropy_cost": 7745,
+          "is_q100": false,
+          "encoded_bytes": 1399
+        },
+        {
+          "pair_index": 42,
+          "estimated_entropy_cost": 8183,
+          "is_q100": false,
+          "encoded_bytes": 1480
+        },
+        {
+          "pair_index": 43,
+          "estimated_entropy_cost": 7875,
+          "is_q100": false,
+          "encoded_bytes": 1437
+        },
+        {
+          "pair_index": 44,
+          "estimated_entropy_cost": 7643,
+          "is_q100": false,
+          "encoded_bytes": 1377
+        },
+        {
+          "pair_index": 45,
+          "estimated_entropy_cost": 7999,
+          "is_q100": false,
+          "encoded_bytes": 1449
+        },
+        {
+          "pair_index": 46,
+          "estimated_entropy_cost": 7679,
+          "is_q100": false,
+          "encoded_bytes": 1387
+        },
+        {
+          "pair_index": 47,
+          "estimated_entropy_cost": 7679,
+          "is_q100": false,
+          "encoded_bytes": 1387
+        },
+        {
+          "pair_index": 48,
+          "estimated_entropy_cost": 7551,
+          "is_q100": false,
+          "encoded_bytes": 1286
+        }
+      ],
+      "rgb_to_jpeg_q100_control_bytes": 1567,
+      "coefficient_q100_bytes": 1515,
+      "rgb_control_y_differing_coefficients": 768,
+      "coefficient_q100_y_differing_coefficients": 0,
+      "file_sizes": {
+        "input_444": 2238,
+        "coefficient_q100_420": 1515,
+        "bounded_winner_420": 1286,
+        "exhaustive_winner_420": 1286,
+        "rgb_to_jpeg_q100_control_420": 1567
+      },
+      "review_crop_pngs": [
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\color-blocks\\source-rgb.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\color-blocks\\q100-coefficient-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\color-blocks\\bounded-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\color-blocks\\exhaustive-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\color-blocks\\rgb-q100-control.png"
+      ],
+      "fixture": {
+        "label": "color-blocks",
+        "kind": "synthetic",
+        "width": 256,
+        "height": 192,
+        "source_dimensions": {
+          "width": 256,
+          "height": 192
+        },
+        "crop_origin": null,
+        "source_sampling": null,
+        "source_info_status": null,
+        "review_crop": {
+          "x": 32,
+          "y": 32,
+          "width": 192,
+          "height": 128
+        }
+      }
+    },
+    {
+      "width": 256,
+      "height": 256,
+      "filter": "lanczos3",
+      "rmse_slack": 0.25,
+      "block_max_slack": 2.0,
+      "sample_error_increment_limit": 3.0,
+      "eligible_pair_count": 4,
+      "bounded_trial_count": 4,
+      "exhaustively_counted_pair_count": 4,
+      "counted_outside_bounded_budget": 0,
+      "bounded_winner_pair_index": 3,
+      "bounded_winner_bytes": 20546,
+      "bounded_minimum_bytes": 20546,
+      "exhaustive_winner_pair_index": 3,
+      "exhaustive_winner_bytes": 20546,
+      "exhaustive_minimum_bytes": 20546,
+      "missed_minimum": false,
+      "missed_in_band_winner": false,
+      "q100_bytes": 22189,
+      "pairs": [
+        {
+          "pair_index": 0,
+          "estimated_entropy_cost": 75872,
+          "is_q100": true,
+          "encoded_bytes": 22189
+        },
+        {
+          "pair_index": 1,
+          "estimated_entropy_cost": 69270,
+          "is_q100": false,
+          "encoded_bytes": 21469
+        },
+        {
+          "pair_index": 2,
+          "estimated_entropy_cost": 69274,
+          "is_q100": false,
+          "encoded_bytes": 21431
+        },
+        {
+          "pair_index": 3,
+          "estimated_entropy_cost": 62672,
+          "is_q100": false,
+          "encoded_bytes": 20546
+        }
+      ],
+      "rgb_to_jpeg_q100_control_bytes": 49167,
+      "coefficient_q100_bytes": 22189,
+      "rgb_control_y_differing_coefficients": 50860,
+      "coefficient_q100_y_differing_coefficients": 0,
+      "file_sizes": {
+        "input_444": 19914,
+        "coefficient_q100_420": 22189,
+        "bounded_winner_420": 20546,
+        "exhaustive_winner_420": 20546,
+        "rgb_to_jpeg_q100_control_420": 49167
+      },
+      "review_crop_pngs": [
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\real-local-444-01\\source-rgb.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\real-local-444-01\\q100-coefficient-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\real-local-444-01\\bounded-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\real-local-444-01\\exhaustive-winner-420.png",
+        "out\\task15-exhaustive\\final-run-4\\review-crops\\real-local-444-01\\rgb-q100-control.png"
+      ],
+      "fixture": {
+        "label": "real-local-444-01",
+        "kind": "real_local_crop",
+        "width": 256,
+        "height": 256,
+        "source_dimensions": {
+          "width": 2473,
+          "height": 3708
+        },
+        "crop_origin": {
+          "x": 1104,
+          "y": 1720
+        },
+        "source_sampling": "444",
+        "source_info_status": "unsupported: Unable to read EXIF orientation: EXIF orientation or YCbCrPositioning has an unsupported type or count.",
+        "review_crop": {
+          "x": 32,
+          "y": 32,
+          "width": 192,
+          "height": 192
+        }
+      },
+      "full_image_control": {
+        "width": 2473,
+        "height": 3708,
+        "control_bytes": 6940555,
+        "source_y_differing_coefficients": 569927,
+        "selection_independent": true
+      }
+    }
+  ],
+  "summary": {
+    "fixtures": 6,
+    "eligible_pairs": 269,
+    "bounded_trials": 36,
+    "exhaustive_count_encodes": 269,
+    "counted_outside_bounded_budget": 233,
+    "missed_minimum": 0,
+    "missed_minimum_rate": 0.0,
+    "missed_in_band_winner": 0,
+    "missed_in_band_winner_rate": 0.0,
+    "by_kind": {
+      "synthetic": {
+        "fixtures": 5,
+        "missed_minimum": 0,
+        "missed_minimum_rate": 0.0,
+        "missed_in_band_winner": 0,
+        "missed_in_band_winner_rate": 0.0
+      },
+      "real_local_crop": {
+        "fixtures": 1,
+        "missed_minimum": 0,
+        "missed_minimum_rate": 0.0,
+        "missed_in_band_winner": 0,
+        "missed_in_band_winner_rate": 0.0
+      }
+    }
+  }
+}

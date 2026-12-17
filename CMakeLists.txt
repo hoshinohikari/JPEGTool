@@ -103,6 +103,8 @@ target_sources(jpegtool_core PRIVATE
 if(JPEGTOOL_BUILD_TESTS)
   enable_testing()
 
+  target_compile_definitions(jpegtool_core PUBLIC JPEGTOOL_ENABLE_TEST_SEAMS)
+
   find_package(GTest CONFIG REQUIRED)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   find_program(JPEGTOOL_CJPEG_EXECUTABLE
@@ -122,6 +124,12 @@ if(JPEGTOOL_BUILD_TESTS)
       JPEGTool::core
       GTest::gtest_main
   )
+
+  add_executable(jpegtool_ticket15_exhaustive
+    tools/ticket15_exhaustive.cpp
+  )
+  target_compile_features(jpegtool_ticket15_exhaustive PRIVATE cxx_std_23)
+  target_link_libraries(jpegtool_ticket15_exhaustive PRIVATE JPEGTool::core)
 
   add_executable(jpegtool_coefficient_compare_tests
     tests/core/coefficient_compare_test.cpp
