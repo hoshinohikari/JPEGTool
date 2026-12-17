@@ -34,3 +34,14 @@ cmake --build --preset runtime-release
 Replace `vs18` with `vs17` to use the Visual Studio 2022 presets.
 
 Build output and the manifest-mode vcpkg installation live under `out/`, which is ignored by Git.
+
+## Optional quality analysis
+
+Quality analysis is off by default and runs after a successful publish. It reports ICC-aware Delta E 00, RGB and Y/Cb/Cr PSNR, chroma overshoot, worst local regions, a Q100 reference, and separate chroma quantization metrics. It does not affect table selection or publication.
+
+```powershell
+jpegtool input.jpg -o output.jpg --subsampling 420 --analyze-quality --json
+jpegtool input-444.jpg --filter-experiment --json
+```
+
+`--filter-experiment` is a standalone no-output mode for 4:4:4 JPEGs. It compares six Q100 filters plus Lanczos3 mirror-edge and anti-ringing variants. The reproducible synthetic and read-only photo harness is `reference/benchmarks/chroma_filter_experiment.py`.

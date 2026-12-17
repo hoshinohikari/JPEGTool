@@ -6,6 +6,7 @@
     "argparse",
     "eigen3",
     "glaze",
+    "lcms",
     "libjpeg-turbo",
     "pugixml",
     "spdlog"

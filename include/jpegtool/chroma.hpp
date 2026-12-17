@@ -10,7 +10,16 @@
 
 namespace jpegtool {
 
-enum class ChromaFilter { box, lanczos3 };
+enum class ChromaFilter {
+  box,
+  bilinear,
+  bicubic,
+  lanczos2,
+  lanczos3,
+  mitchell_netravali,
+};
+
+enum class ChromaEdgeRule { replicate, mirror };
 
 enum class ChromaConversionErrorCode {
   unsupported_sampling,
@@ -29,6 +38,10 @@ struct ChromaConversionError {
 struct ChromaConversionOptions {
   ChromaFilter filter{ChromaFilter::lanczos3};
   std::uint8_t quality{100};
+  // Experimental controls. Production defaults remain edge replication and
+  // linear, unclipped filtering.
+  ChromaEdgeRule edge{ChromaEdgeRule::replicate};
+  bool anti_ringing{};
 };
 
 using ChromaDctBlock = std::array<double, 64>;
@@ -70,7 +83,10 @@ chroma_quantization_basis_memory_bytes(std::uint32_t source_width,
 // Build both target float64 DCT planes once. Source IDCT and filtering remain
 // row-buffered; only target blocks required by quantization/search are kept.
 [[nodiscard]] std::expected<ChromaQuantizationBasis, ChromaConversionError>
-make_chroma_quantization_basis(const JpegImage& image, ChromaFilter filter);
+make_chroma_quantization_basis(
+    const JpegImage& image, ChromaFilter filter,
+    ChromaEdgeRule edge = ChromaEdgeRule::replicate,
+    bool anti_ringing = false);
 
 // Quantize one component from the reusable target basis.
 [[nodiscard]] std::expected<JpegComponent, ChromaConversionError>

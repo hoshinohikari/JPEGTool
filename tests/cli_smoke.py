@@ -303,6 +303,46 @@ def main():
         assert box_path.is_file()
         assert read_exif_ycbcr_positioning(box_path) is None
 
+        analysis_disabled_path = root / "quality analysis disabled.jpg"
+        analysis_enabled_path = root / "quality analysis enabled.jpg"
+        analysis_disabled = run(
+            binary, odd_444, "--subsampling", "420", "--filter", "box",
+            "--chroma-quality", "100", "-o", analysis_disabled_path, "--json")
+        assert analysis_disabled.returncode == 0, analysis_disabled.stderr
+        analysis_disabled_report = json.loads(analysis_disabled.stdout)
+        analysis_enabled = run(
+            binary, odd_444, "--subsampling", "420", "--filter", "box",
+            "--chroma-quality", "100", "-o", analysis_enabled_path,
+            "--analyze-quality", "--json")
+        assert analysis_enabled.returncode == 0, analysis_enabled.stderr
+        analysis_enabled_report = json.loads(analysis_enabled.stdout)
+        assert analysis_enabled_report["quality_analysis"] is not None
+        quality = analysis_enabled_report["quality_analysis"]
+        assert quality["pixels"] == 17 * 15
+        assert quality["delta_e00"]["mean"] >= 0
+        assert quality["q100_reference_delta_e00"]["mean"] == \
+            quality["delta_e00"]["mean"]
+        assert quality["channels"]["cb"]["decibels"] is not None
+        assert quality["channels"]["cr"]["decibels"] is not None
+        quantization_loss = quality["chroma_quantization_loss"]
+        assert quantization_loss is not None
+        assert quantization_loss["cb"]["selected_rmse_to_unquantized"] == \
+            quantization_loss["cb"]["q100_rmse_to_unquantized"]
+        assert quantization_loss["cr"]["selected_rmse_to_unquantized"] == \
+            quantization_loss["cr"]["q100_rmse_to_unquantized"]
+        assert quality["chroma_overshoot"]["cb_above_local_max"] >= 0
+        assert quality["worst_regions"]
+        assert analysis_disabled_path.read_bytes() == analysis_enabled_path.read_bytes()
+        assert analysis_disabled_report["output_bytes"] == \
+            analysis_enabled_report["output_bytes"]
+        assert analysis_disabled_report["chroma_quality_mode"] == \
+            analysis_enabled_report["chroma_quality_mode"]
+        disabled_info = run(binary, analysis_disabled_path, "--info", "--json")
+        enabled_info = run(binary, analysis_enabled_path, "--info", "--json")
+        assert disabled_info.returncode == enabled_info.returncode == 0
+        assert json.loads(disabled_info.stdout)["components"] == \
+            json.loads(enabled_info.stdout)["components"]
+
         box_info = run(binary, box_path, "--info", "--json")
         assert box_info.returncode == 0, box_info.stderr
         box_info_report = json.loads(box_info.stdout)
@@ -386,6 +426,25 @@ def main():
             auto_report["chroma_trial_encodes"]
         assert repeat_report["output_bytes"] == auto_report["output_bytes"]
 
+        auto_analyzed_path = root / "auto quality analyzed.jpg"
+        auto_analyzed = run(binary, odd_444, "--subsampling", "420", "--filter",
+                            "box", "-o", auto_analyzed_path,
+                            "--analyze-quality", "--json")
+        assert auto_analyzed.returncode == 0, auto_analyzed.stderr
+        auto_analyzed_report = json.loads(auto_analyzed.stdout)
+        assert auto_analyzed_report["quality_analysis"] is not None
+        assert auto_analyzed_report["quality_analysis"][
+            "chroma_quantization_loss"] is not None
+        assert auto_analyzed_path.read_bytes() == auto_path.read_bytes()
+        assert auto_analyzed_report["chroma_candidate_pairs"] == \
+            auto_report["chroma_candidate_pairs"]
+        assert auto_analyzed_report["chroma_trial_encodes"] == \
+            auto_report["chroma_trial_encodes"]
+        auto_info = run(binary, auto_path, "--info", "--json")
+        auto_analyzed_info = run(binary, auto_analyzed_path, "--info", "--json")
+        assert json.loads(auto_info.stdout)["components"] == \
+            json.loads(auto_analyzed_info.stdout)["components"]
+
         fixed_q100_path = root / "fixed q100 reference.jpg"
         fixed_q100 = run(binary, odd_444, "--subsampling", "420", "--filter",
                          "box", "--chroma-quality", "100", "-o",
@@ -398,6 +457,32 @@ def main():
             (auto_report, q100_report)
         assert auto_report["chroma_minimum_measured_bytes"] == \
             q100_report["output_bytes"], (auto_report, q100_report)
+
+        experiment_source_before = odd_444.read_bytes()
+        experiment_files_before = set(path.name for path in root.iterdir())
+        filter_experiment = run(binary, odd_444, "--filter-experiment", "--json")
+        assert filter_experiment.returncode == 0, filter_experiment.stderr
+        filter_experiment_report = json.loads(filter_experiment.stdout)
+        assert filter_experiment_report["mode"] == "filter_experiment"
+        assert filter_experiment_report["status"] == "success"
+        assert len(filter_experiment_report["cases"]) == 8
+        assert {case["filter"] for case in filter_experiment_report["cases"]} == {
+            "box", "bilinear", "bicubic", "lanczos2", "lanczos3",
+            "mitchell-netravali",
+        }
+        assert any(case["edge"] == "mirror" for case in
+                   filter_experiment_report["cases"])
+        assert any(case["anti_ringing"] for case in
+                   filter_experiment_report["cases"])
+        for case in filter_experiment_report["cases"]:
+            assert case["chroma_quality"] == 100
+            assert case["output_bytes"] > 0
+            assert case["quality"]["delta_e00"]["mean"] >= 0
+            assert case["quality"]["q100_reference_delta_e00"]["mean"] == \
+                case["quality"]["delta_e00"]["mean"]
+            assert case["quality"]["channels"]["cb"]["decibels"] is not None
+        assert odd_444.read_bytes() == experiment_source_before
+        assert set(path.name for path in root.iterdir()) == experiment_files_before
 
         auto_y_compare = run(binary, odd_444, "--compare", auto_path, "--json")
         assert auto_y_compare.returncode == 0, auto_y_compare.stderr

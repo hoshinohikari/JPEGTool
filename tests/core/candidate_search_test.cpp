@@ -45,6 +45,22 @@ const jpegtool::ChromaCandidateAssessment* find_scale(
   return nullptr;
 }
 
+TEST(ChromaCandidateSearch,
+     MeasuresQuantizationLossAgainstTheUnquantizedQ100Reference) {
+  const auto basis = one_sample_basis(0, 9.0).components[0];
+  auto table = flat_table(1, 1);
+  table.values[0] = 2;
+
+  const auto metrics = jpegtool::measure_chroma_candidate_error(basis, table);
+
+  ASSERT_TRUE(metrics.has_value())
+      << (metrics.has_value() ? "" : metrics.error().message);
+  EXPECT_DOUBLE_EQ(metrics->rmse, 0.125);
+  EXPECT_DOUBLE_EQ(metrics->q100_rmse, 0.0);
+  EXPECT_DOUBLE_EQ(metrics->maximum_block_error_increment, 0.125);
+  EXPECT_DOUBLE_EQ(metrics->maximum_sample_error_increment, 0.125);
+}
+
 TEST(ChromaCandidateSearch, ScreensComponentsIndependentlyAndKeepsTheBudget) {
   const auto basis = one_sample_basis(0, 6.0);
   const auto cb_table = flat_table(1, 7);

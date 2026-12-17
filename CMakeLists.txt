@@ -10,6 +10,7 @@ option(JPEGTOOL_BUILD_TESTS "Build the GoogleTest and CLI smoke tests" OFF)
 
 find_package(JPEG REQUIRED)
 find_package(Eigen3 CONFIG REQUIRED)
+find_package(lcms2 CONFIG REQUIRED)
 find_package(pugixml CONFIG REQUIRED)
 find_package(OpenMP REQUIRED COMPONENTS CXX)
 
@@ -42,12 +43,17 @@ target_link_libraries(jpegtool_core
   PUBLIC
     JPEG::JPEG
     Eigen3::Eigen
+    lcms2::lcms2
     pugixml::pugixml
     OpenMP::OpenMP_CXX
 )
 
 target_sources(jpegtool_core PRIVATE
   src/jpeg/coefficient_compare.cpp
+)
+
+target_sources(jpegtool_core PRIVATE
+  src/jpeg/quality_analysis.cpp
 )
 
 target_sources(jpegtool_core PRIVATE
@@ -218,4 +224,14 @@ if(JPEGTOOL_BUILD_TESTS)
       GTest::gtest_main
   )
   gtest_discover_tests(jpegtool_auto_chroma_tests)
+
+  add_executable(jpegtool_quality_analysis_tests
+    tests/core/quality_analysis_test.cpp
+  )
+  target_link_libraries(jpegtool_quality_analysis_tests
+    PRIVATE
+      JPEGTool::core
+      GTest::gtest_main
+  )
+  gtest_discover_tests(jpegtool_quality_analysis_tests)
 endif()

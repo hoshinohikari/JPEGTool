@@ -122,21 +122,105 @@ struct FilterTaps {
   if (filter == ChromaFilter::box) {
     return distance < kBoxSupport ? 1.0 : 0.0;
   }
-  if (distance >= kLanczosSupport) {
+  if (filter == ChromaFilter::bilinear) {
+    return std::max(1.0 - distance, 0.0);
+  }
+  if (filter == ChromaFilter::bicubic) {
+    constexpr double a = -0.5;
+    if (distance < 1.0) {
+      return (a + 2.0) * std::pow(distance, 3.0) -
+             (a + 3.0) * std::pow(distance, 2.0) + 1.0;
+    }
+    if (distance < 2.0) {
+      return a * std::pow(distance, 3.0) -
+             5.0 * a * std::pow(distance, 2.0) +
+             8.0 * a * distance - 4.0 * a;
+    }
     return 0.0;
   }
-  return sinc(scaled_distance) * sinc(scaled_distance / kLanczosSupport);
+  if (filter == ChromaFilter::mitchell_netravali) {
+    constexpr double b = 1.0 / 3.0;
+    constexpr double c = 1.0 / 3.0;
+    const double x2 = distance * distance;
+    const double x3 = x2 * distance;
+    if (distance < 1.0) {
+      return ((12.0 - 9.0 * b - 6.0 * c) * x3 +
+              (-18.0 + 12.0 * b + 6.0 * c) * x2 + (6.0 - 2.0 * b)) /
+             6.0;
+    }
+    if (distance < 2.0) {
+      return ((-b - 6.0 * c) * x3 + (6.0 * b + 30.0 * c) * x2 +
+              (-12.0 * b - 48.0 * c) * distance + (8.0 * b + 24.0 * c)) /
+             6.0;
+    }
+    return 0.0;
+  }
+
+  const double support = filter == ChromaFilter::lanczos2 ? 2.0
+                                                          : kLanczosSupport;
+  if (distance >= support) {
+    return 0.0;
+  }
+  return sinc(scaled_distance) * sinc(scaled_distance / support);
 }
 
 [[nodiscard]] bool is_supported_filter(ChromaFilter filter) noexcept {
-  return filter == ChromaFilter::box || filter == ChromaFilter::lanczos3;
+  return filter == ChromaFilter::box || filter == ChromaFilter::bilinear ||
+         filter == ChromaFilter::bicubic || filter == ChromaFilter::lanczos2 ||
+         filter == ChromaFilter::lanczos3 ||
+         filter == ChromaFilter::mitchell_netravali;
+}
+
+[[nodiscard]] bool is_supported_edge_rule(ChromaEdgeRule edge) noexcept {
+  return edge == ChromaEdgeRule::replicate || edge == ChromaEdgeRule::mirror;
+}
+
+[[nodiscard]] double filter_support(ChromaFilter filter) noexcept {
+  switch (filter) {
+    case ChromaFilter::box:
+      return kBoxSupport;
+    case ChromaFilter::bilinear:
+      return 1.0;
+    case ChromaFilter::bicubic:
+    case ChromaFilter::lanczos2:
+    case ChromaFilter::mitchell_netravali:
+      return 2.0;
+    case ChromaFilter::lanczos3:
+      return kLanczosSupport;
+  }
+  return 0.0;
+}
+
+[[nodiscard]] std::uint32_t extend_index(std::int64_t index,
+                                         std::uint32_t source_length,
+                                         ChromaEdgeRule edge) noexcept {
+  if (source_length <= 1) {
+    return 0;
+  }
+  if (edge == ChromaEdgeRule::replicate) {
+    return index < 0
+               ? 0
+               : index >= static_cast<std::int64_t>(source_length)
+                     ? source_length - 1
+                     : static_cast<std::uint32_t>(index);
+  }
+
+  const std::int64_t period =
+      static_cast<std::int64_t>(source_length - 1) * 2;
+  std::int64_t reflected = index % period;
+  if (reflected < 0) {
+    reflected += period;
+  }
+  if (reflected >= static_cast<std::int64_t>(source_length)) {
+    reflected = period - reflected;
+  }
+  return static_cast<std::uint32_t>(reflected);
 }
 
 [[nodiscard]] std::expected<FilterTaps, ChromaConversionError> make_filter_taps(
     std::uint32_t target_index, std::uint32_t source_length,
-    ChromaFilter filter) {
-  const double support = filter == ChromaFilter::box ? kBoxSupport
-                                                     : kLanczosSupport;
+    ChromaFilter filter, ChromaEdgeRule edge) {
+  const double support = filter_support(filter);
   const double center = 2.0 * static_cast<double>(target_index) + 0.5;
   const auto first = static_cast<std::int64_t>(
       std::ceil(center - 2.0 * support));
@@ -157,12 +241,8 @@ struct FilterTaps {
           ChromaConversionErrorCode::numeric_failure,
           "Chroma filter produced more taps than the row buffer supports."));
     }
-    const std::uint32_t mapped =
-        source_index < 0
-            ? 0
-            : source_index >= static_cast<std::int64_t>(source_length)
-                  ? source_length - 1
-                  : static_cast<std::uint32_t>(source_index);
+      const std::uint32_t mapped =
+          extend_index(source_index, source_length, edge);
     result.taps[result.count++] = FilterTap{mapped, weight};
     weight_sum += weight;
   }
@@ -273,7 +353,8 @@ standard_chroma_table(std::uint8_t quality, std::uint8_t table_id) {
 make_horizontal_row(const JpegComponent& component,
                     const JpegQuantizationTable& quantization_table,
                     std::uint32_t source_y, std::uint32_t source_width,
-                    std::uint32_t target_width, ChromaFilter filter) {
+                    std::uint32_t target_width, ChromaFilter filter,
+                    ChromaEdgeRule edge, bool anti_ringing) {
   std::vector<double> source_row(source_width);
   const std::size_t block_y = source_y / kBlockSize;
   const std::size_t local_y = source_y % kBlockSize;
@@ -323,14 +404,22 @@ make_horizontal_row(const JpegComponent& component,
 
   std::vector<double> target_row(target_width);
   for (std::uint32_t target_x = 0; target_x < target_width; ++target_x) {
-    auto taps = make_filter_taps(target_x, source_width, filter);
+      auto taps = make_filter_taps(target_x, source_width, filter, edge);
     if (!taps) {
       return std::unexpected(taps.error());
     }
-    double value = 0.0;
+      double value = 0.0;
+      double minimum = std::numeric_limits<double>::infinity();
+      double maximum = -std::numeric_limits<double>::infinity();
     for (std::size_t tap = 0; tap < taps->count; ++tap) {
       const FilterTap& item = taps->taps[tap];
-      value += source_row[item.source_index] * item.weight;
+        const double sample = source_row[item.source_index];
+        value += sample * item.weight;
+        minimum = std::min(minimum, sample);
+        maximum = std::max(maximum, sample);
+      }
+      if (anti_ringing) {
+        value = std::clamp(value, minimum, maximum);
     }
     if (!std::isfinite(value)) {
       return std::unexpected(error(
@@ -345,7 +434,7 @@ make_horizontal_row(const JpegComponent& component,
 [[nodiscard]] std::expected<void, ChromaConversionError> convert_component(
     const JpegComponent& source, const JpegQuantizationTable& source_table,
     ChromaComponentQuantizationBasis& destination,
-    ChromaFilter filter) {
+    ChromaFilter filter, ChromaEdgeRule edge, bool anti_ringing) {
   const std::uint32_t target_width = destination.sample_width;
   const std::uint32_t target_height = destination.sample_height;
   const std::uint32_t source_width = source.sample_width;
@@ -366,7 +455,8 @@ make_horizontal_row(const JpegComponent& component,
         continue;
       }
 
-      auto vertical_taps = make_filter_taps(target_y, source_height, filter);
+        auto vertical_taps =
+            make_filter_taps(target_y, source_height, filter, edge);
       if (!vertical_taps) {
         return std::unexpected(vertical_taps.error());
       }
@@ -377,7 +467,8 @@ make_horizontal_row(const JpegComponent& component,
           continue;
         }
         auto row = make_horizontal_row(source, source_table, source_y,
-                                       source_width, target_width, filter);
+                                         source_width, target_width, filter,
+                                         edge, anti_ringing);
         if (!row) {
           return std::unexpected(row.error());
         }
@@ -388,10 +479,18 @@ make_horizontal_row(const JpegComponent& component,
       target_row.resize(target_width);
       for (std::uint32_t target_x = 0; target_x < target_width; ++target_x) {
         double value = 0.0;
+          double minimum = std::numeric_limits<double>::infinity();
+          double maximum = -std::numeric_limits<double>::infinity();
         for (std::size_t tap = 0; tap < vertical_taps->count; ++tap) {
           const FilterTap& item = vertical_taps->taps[tap];
-          value += horizontal_rows.at(item.source_index)[target_x] *
-                   item.weight;
+            const double sample =
+                horizontal_rows.at(item.source_index)[target_x];
+            value += sample * item.weight;
+            minimum = std::min(minimum, sample);
+            maximum = std::max(maximum, sample);
+          }
+          if (anti_ringing) {
+            value = std::clamp(value, minimum, maximum);
         }
         if (!std::isfinite(value)) {
           return std::unexpected(error(
@@ -402,7 +501,8 @@ make_horizontal_row(const JpegComponent& component,
       }
 
       if (target_y + 1 < target_height) {
-        auto next_taps = make_filter_taps(target_y + 1, source_height, filter);
+          auto next_taps =
+              make_filter_taps(target_y + 1, source_height, filter, edge);
         if (!next_taps) {
           return std::unexpected(next_taps.error());
         }
@@ -551,10 +651,11 @@ chroma_quantization_basis_memory_bytes(std::uint32_t source_width,
 }
 
 std::expected<ChromaQuantizationBasis, ChromaConversionError>
-make_chroma_quantization_basis(const JpegImage& image, ChromaFilter filter) {
-  if (!is_supported_filter(filter)) {
+make_chroma_quantization_basis(const JpegImage& image, ChromaFilter filter,
+                              ChromaEdgeRule edge, bool anti_ringing) {
+  if (!is_supported_filter(filter) || !is_supported_edge_rule(edge)) {
     return std::unexpected(error(ChromaConversionErrorCode::invalid_image,
-                                 "The requested chroma filter is unsupported."));
+                                 "The requested chroma filter or edge rule is unsupported."));
   }
   if (auto valid = validate_source(image); !valid) {
     return std::unexpected(valid.error());
@@ -588,7 +689,8 @@ make_chroma_quantization_basis(const JpegImage& image, ChromaFilter filter) {
       component.unquantized_blocks.resize(
           static_cast<std::size_t>(target_blocks));
       auto converted =
-          convert_component(source, source_table, component, filter);
+        convert_component(source, source_table, component, filter, edge,
+                          anti_ringing);
       if (!converted) {
         return std::unexpected(converted.error());
       }
@@ -678,15 +780,17 @@ std::expected<JpegComponent, ChromaConversionError> quantize_chroma_basis(
 
 std::expected<JpegImage, ChromaConversionError> downsample_chroma_to_420(
     const JpegImage& image, ChromaConversionOptions options) {
-  if (!is_supported_filter(options.filter)) {
+  if (!is_supported_filter(options.filter) ||
+      !is_supported_edge_rule(options.edge)) {
     return std::unexpected(error(ChromaConversionErrorCode::invalid_image,
-                                 "The requested chroma filter is unsupported."));
+                                 "The requested chroma filter or edge rule is unsupported."));
   }
   if (options.quality < 1 || options.quality > 100) {
     return std::unexpected(error(ChromaConversionErrorCode::invalid_image,
                                  "Chroma quality must be between 1 and 100."));
   }
-  auto basis = make_chroma_quantization_basis(image, options.filter);
+  auto basis = make_chroma_quantization_basis(
+      image, options.filter, options.edge, options.anti_ringing);
   if (!basis) {
     return std::unexpected(basis.error());
   }
