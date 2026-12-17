@@ -101,17 +101,22 @@ TEST(MemoryBudget, FindsThePeakAcrossOperationStages) {
 
 TEST(MemoryBudget, ReportsTheStageThatExceedsTheLimit) {
   const std::array<jpegtool::MemoryAllocationEstimate, 1> reader_allocations{{
-      {.name = "reader peak", .bytes = kMiB},
+      {.name = "reader peak", .bytes = kMiB + 128},
   }};
   const std::array<jpegtool::MemoryAllocationEstimate, 2> verify_allocations{{
       {.name = "reader peak", .bytes = kMiB},
       {.name = "compressed output", .bytes = 1},
   }};
-  const std::array<jpegtool::MemoryStageRequest, 2> stages{{
+  const std::array<jpegtool::MemoryAllocationEstimate, 1> analysis_allocations{{
+      {.name = "analysis workspace", .bytes = kMiB * 2},
+  }};
+  const std::array<jpegtool::MemoryStageRequest, 3> stages{{
       {.stage = jpegtool::MemoryStage::reader,
        .live_allocations = reader_allocations},
       {.stage = jpegtool::MemoryStage::verification,
        .live_allocations = verify_allocations},
+      {.stage = jpegtool::MemoryStage::analysis,
+       .live_allocations = analysis_allocations},
   }};
 
   const auto plan = jpegtool::plan_memory_budget(stages, 1);
@@ -119,9 +124,8 @@ TEST(MemoryBudget, ReportsTheStageThatExceedsTheLimit) {
   ASSERT_FALSE(plan.has_value());
   EXPECT_EQ(plan.error().code,
             jpegtool::MemoryBudgetErrorCode::resource_limit);
-  EXPECT_EQ(plan.error().stage,
-            jpegtool::MemoryStage::verification);
-  EXPECT_EQ(plan.error().estimated_memory_bytes, kMiB + 1);
+  EXPECT_EQ(plan.error().stage, jpegtool::MemoryStage::analysis);
+  EXPECT_EQ(plan.error().estimated_memory_bytes, kMiB * 2);
   EXPECT_EQ(plan.error().memory_limit_bytes, kMiB);
 }
 

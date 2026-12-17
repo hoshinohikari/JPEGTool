@@ -102,14 +102,6 @@ std::expected<MemoryBudgetPlan, MemoryBudgetError> plan_memory_budget(
       if (!estimate) {
         return std::unexpected(estimate.error());
       }
-      if (limit_bytes && estimate->estimated_memory_bytes > *limit_bytes) {
-        return std::unexpected(make_error(
-            MemoryBudgetErrorCode::resource_limit,
-            "Estimated stage peak exceeds the configured memory limit.",
-            stage_request.stage, estimate->estimated_memory_bytes,
-            limit_bytes));
-      }
-
       plan.stages.push_back(*estimate);
       if (!plan.peak_stage ||
           estimate->estimated_memory_bytes > plan.peak_memory_bytes) {
@@ -127,6 +119,13 @@ std::expected<MemoryBudgetPlan, MemoryBudgetError> plan_memory_budget(
         MemoryBudgetErrorCode::overflow,
         "The memory budget plan exceeds addressable memory.", std::nullopt, 0,
         limit_bytes));
+  }
+
+  if (limit_bytes && plan.peak_memory_bytes > *limit_bytes) {
+    return std::unexpected(make_error(
+        MemoryBudgetErrorCode::resource_limit,
+        "Estimated stage peak exceeds the configured memory limit.",
+        plan.peak_stage, plan.peak_memory_bytes, limit_bytes));
   }
 
   return plan;
