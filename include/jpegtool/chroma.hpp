@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "jpegtool/jpeg_reader.hpp"
@@ -18,6 +19,25 @@ enum class ChromaFilter {
   lanczos3,
   mitchell_netravali,
 };
+
+[[nodiscard]] constexpr std::string_view chroma_filter_name(
+    ChromaFilter filter) noexcept {
+  switch (filter) {
+    case ChromaFilter::box:
+      return "box";
+    case ChromaFilter::bilinear:
+      return "bilinear";
+    case ChromaFilter::bicubic:
+      return "bicubic";
+    case ChromaFilter::lanczos2:
+      return "lanczos2";
+    case ChromaFilter::lanczos3:
+      return "lanczos3";
+    case ChromaFilter::mitchell_netravali:
+      return "mitchell-netravali";
+  }
+  return "unknown";
+}
 
 enum class ChromaEdgeRule { replicate, mirror };
 
@@ -57,9 +77,21 @@ struct ChromaComponentQuantizationBasis {
   std::vector<ChromaDctBlock> unquantized_blocks;
 };
 
+struct ChromaPhaseTimings {
+  double source_idct_ms{};
+  double horizontal_filter_ms{};
+  double vertical_filter_ms{};
+  // Remaining basis time after the measured source and filter phases. It
+  // includes target DCT plus block packing and per-row bookkeeping.
+  double target_dct_and_basis_overhead_ms{};
+  double basis_total_ms{};
+};
+
 struct ChromaQuantizationBasis {
   // Cb, then Cr. Both use the same center-aligned filter and target geometry.
   std::array<ChromaComponentQuantizationBasis, 2> components;
+  // Accumulated timings for both serial component conversions.
+  ChromaPhaseTimings phase_timings;
 };
 
 // Rounds a finite floating-point value to the nearest integer, resolving exact

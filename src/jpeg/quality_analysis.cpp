@@ -100,40 +100,12 @@ struct CmsTransform {
 };
 
 [[nodiscard]] bool is_valid_transform(DirectionTransform transform) noexcept {
-  switch (transform) {
-    case DirectionTransform::identity:
-    case DirectionTransform::flip_horizontal:
-    case DirectionTransform::rotate_180:
-    case DirectionTransform::flip_vertical:
-    case DirectionTransform::transpose:
-    case DirectionTransform::rotate_90_cw:
-    case DirectionTransform::transverse:
-    case DirectionTransform::rotate_270_cw:
-      return true;
-  }
-  return false;
+  return direction_transform_is_valid(transform);
 }
 
 [[nodiscard]] const char* transform_name(DirectionTransform transform) noexcept {
-  switch (transform) {
-    case DirectionTransform::identity:
-      return "identity";
-    case DirectionTransform::flip_horizontal:
-      return "flip_horizontal";
-    case DirectionTransform::rotate_180:
-      return "rotate_180";
-    case DirectionTransform::flip_vertical:
-      return "flip_vertical";
-    case DirectionTransform::transpose:
-      return "transpose";
-    case DirectionTransform::rotate_90_cw:
-      return "rotate_90_cw";
-    case DirectionTransform::transverse:
-      return "transverse";
-    case DirectionTransform::rotate_270_cw:
-      return "rotate_270_cw";
-  }
-  return "invalid";
+  const std::string_view name = direction_transform_name(transform);
+  return name == "unknown" ? "invalid" : name.data();
 }
 
 void quality_jpeg_error_exit(j_common_ptr common) {
@@ -813,6 +785,20 @@ void finish_psnr(QualityPsnrMetric& metric, double squared_error_sum) {
 
 }  // namespace
 
+std::expected<std::uint64_t, QualityAnalysisError>
+quality_analysis_workspace_memory_bytes(std::uint32_t width,
+                                         std::uint32_t height,
+                                         std::uint32_t local_region_size) {
+  std::uint64_t estimated_memory = 0;
+  if (!estimate_analysis_memory(width, height, local_region_size,
+                                &estimated_memory)) {
+    return std::unexpected(make_error(
+        QualityAnalysisErrorCode::resource_limit,
+        "The quality analysis memory estimate overflows or has invalid dimensions."));
+  }
+  return estimated_memory;
+}
+
 std::expected<QualityAnalysisReport, QualityAnalysisError> analyze_jpeg_quality(
     std::span<const std::uint8_t> input_jpeg,
     std::span<const std::uint8_t> output_jpeg,
@@ -875,14 +861,12 @@ std::expected<QualityAnalysisReport, QualityAnalysisError> analyze_jpeg_quality(
         "The decoded JPEG dimensions do not match."));
   }
 
-  std::uint64_t estimated_memory = 0;
-  if (!estimate_analysis_memory(raw_input->width, raw_input->height,
-                                options.local_region_size,
-                                &estimated_memory)) {
-    return std::unexpected(make_error(
-        QualityAnalysisErrorCode::resource_limit,
-        "The quality analysis memory estimate overflows."));
+  auto analysis_memory = quality_analysis_workspace_memory_bytes(
+      raw_input->width, raw_input->height, options.local_region_size);
+  if (!analysis_memory) {
+    return std::unexpected(analysis_memory.error());
   }
+  const std::uint64_t estimated_memory = *analysis_memory;
   raw_input->estimated_memory_bytes = estimated_memory;
   raw_output->estimated_memory_bytes = estimated_memory;
   if (options.memory_limit_bytes.has_value() &&

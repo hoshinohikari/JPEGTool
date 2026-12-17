@@ -110,6 +110,9 @@ struct PublishResult {
   std::uint64_t bytes_written{};
   PublishVerification verification{PublishVerification::verified};
   std::vector<std::string> warnings;
+  double final_encode_elapsed_ms{};
+  double readback_verification_elapsed_ms{};
+  double staging_and_publish_elapsed_ms{};
 };
 
 struct PublishOptions {

@@ -59,8 +59,6 @@ constexpr std::uint16_t kPixelXDimensionTag = 0xa002;
 constexpr std::uint16_t kPixelYDimensionTag = 0xa003;
 constexpr std::uint16_t kYcbcrPositioningTag = 0x0213;
 
-bool transform_swaps_axes(DirectionTransform transform);
-
 std::expected<MetadataPreparation, MetadataError> prepare_metadata_internal(
     const JpegImage& source, const JpegImage& transformed,
     MetadataTransformRequest request, std::size_t nesting_depth);
@@ -1254,7 +1252,7 @@ std::expected<void, MetadataError> synchronize_xmp_packets(
             marker.code, marker.sequence, kOrientationTag));
       }
     }
-    if (transform_swaps_axes(request.direction)) {
+    if (direction_transform_swaps_axes(request.direction)) {
       if (auto swapped =
               synchronize_xmp_resolutions(*documents, markers, changes);
           !swapped) {
@@ -1880,7 +1878,8 @@ process_exif_thumbnail(JpegMarker& marker, const JpegImage& source,
       **thumb_width == 0 || **thumb_height == 0) {
     return remove_thumbnail("An EXIF thumbnail without readable dimensions was removed.");
   }
-  const bool exchange_axes = transform_swaps_axes(request.direction);
+  const bool exchange_axes =
+      direction_transform_swaps_axes(request.direction);
   const std::uint32_t output_thumb_width =
       exchange_axes ? **thumb_height : **thumb_width;
   const std::uint32_t output_thumb_height =
@@ -2122,15 +2121,8 @@ process_exif_thumbnail(JpegMarker& marker, const JpegImage& source,
   return std::optional<MetadataWarning>{};
 }
 
-bool transform_swaps_axes(DirectionTransform transform) {
-  const PixelTransformMatrix* matrix = pixel_transform_matrix(transform);
-  return matrix != nullptr && matrix->xy != 0;
-}
-
 bool valid_transform(DirectionTransform transform) {
-  const auto value = static_cast<std::uint8_t>(transform);
-  return value >= static_cast<std::uint8_t>(DirectionTransform::identity) &&
-         value <= static_cast<std::uint8_t>(DirectionTransform::rotate_270_cw);
+  return direction_transform_is_valid(transform);
 }
 
 std::expected<std::vector<MetadataChange>, MetadataError> update_exif_fields(
@@ -2148,7 +2140,8 @@ std::expected<std::vector<MetadataChange>, MetadataError> update_exif_fields(
   auto tiff = std::span<std::uint8_t>(payload).subspan(document->tiff_start);
   const bool direction_changed =
       request.direction != DirectionTransform::identity;
-  const bool exchange_axes = transform_swaps_axes(request.direction);
+  const bool exchange_axes =
+      direction_transform_swaps_axes(request.direction);
   std::vector<MetadataChange> changes;
   auto record_change = [&](std::string field) {
     changes.push_back(MetadataChange{.marker_code = marker.code,
@@ -2435,6 +2428,41 @@ std::expected<void, MetadataError> swap_jfif_density(
 }
 
 std::expected<std::optional<MetadataWarning>, MetadataError>
+remove_jfif_thumbnail(JpegMarker& marker) {
+  if (marker.data.size() < 14) {
+    return std::unexpected(make_error(
+        MetadataErrorCode::invalid_marker,
+        "A JFIF APP0 payload is too short to contain thumbnail dimensions.",
+        marker.code, marker.sequence));
+  }
+
+  const std::uint8_t width = marker.data[12];
+  const std::uint8_t height = marker.data[13];
+  const std::uint64_t expected_length =
+      14ULL + 3ULL * static_cast<std::uint64_t>(width) * height;
+  if ((width == 0) != (height == 0) ||
+      expected_length != marker.data.size()) {
+    return std::unexpected(make_error(
+        MetadataErrorCode::invalid_marker,
+        "A JFIF APP0 thumbnail has inconsistent dimensions and RGB payload length.",
+        marker.code, marker.sequence));
+  }
+  if (width == 0) {
+    return std::optional<MetadataWarning>{};
+  }
+
+  marker.data[12] = 0;
+  marker.data[13] = 0;
+  marker.data.resize(14);
+  marker.original_data_length = static_cast<std::uint32_t>(marker.data.size());
+  return std::optional<MetadataWarning>(MetadataWarning{
+      .code = MetadataWarningCode::stale_thumbnail_removed,
+      .marker_code = marker.code,
+      .marker_sequence = marker.sequence,
+      .message = "A JFIF RGB thumbnail was removed because it could not be transformed safely."});
+}
+
+std::expected<std::optional<MetadataWarning>, MetadataError>
 sanitize_photoshop_resources(JpegMarker& marker, bool direction_changed) {
   if (!begins_with(marker.data, kPhotoshopSignature)) {
     return std::optional<MetadataWarning>{};
@@ -2527,7 +2555,8 @@ std::expected<MetadataPreparation, MetadataError> prepare_metadata_internal(
           MetadataErrorCode::invalid_marker,
           "Metadata preparation requires non-zero source and output dimensions."));
     }
-    const bool exchange_axes = transform_swaps_axes(request.direction);
+    const bool exchange_axes =
+        direction_transform_swaps_axes(request.direction);
     const std::uint32_t expected_width =
         exchange_axes ? source.info.height : source.info.width;
     const std::uint32_t expected_height =
@@ -2601,16 +2630,31 @@ std::expected<MetadataPreparation, MetadataError> prepare_metadata_internal(
                 .field = "EXIF thumbnail removed"});
           }
         }
-      } else if (exchange_axes && original.code == kApp0 &&
+      } else if (original.code == kApp0 &&
                  begins_with(bytes, std::string_view("JFIF\0", 5))) {
-        if (auto swapped = swap_jfif_density(output_marker.data, original);
-            !swapped) {
-          return std::unexpected(swapped.error());
+        if (exchange_axes) {
+          if (auto swapped = swap_jfif_density(output_marker.data, original);
+              !swapped) {
+            return std::unexpected(swapped.error());
+          }
+          result.changes.push_back(MetadataChange{
+              .marker_code = original.code,
+              .marker_sequence = original.sequence,
+              .field = "JFIF XDensity/YDensity"});
         }
-        result.changes.push_back(MetadataChange{
-            .marker_code = original.code,
-            .marker_sequence = original.sequence,
-            .field = "JFIF XDensity/YDensity"});
+        if (request.direction != DirectionTransform::identity) {
+          auto thumbnail = remove_jfif_thumbnail(output_marker);
+          if (!thumbnail) {
+            return std::unexpected(thumbnail.error());
+          }
+          if (*thumbnail) {
+            result.warnings.push_back(std::move(**thumbnail));
+            result.changes.push_back(MetadataChange{
+                .marker_code = original.code,
+                .marker_sequence = original.sequence,
+                .field = "JFIF thumbnail removed"});
+          }
+        }
       }
 
       if (original.code == kApp13 &&

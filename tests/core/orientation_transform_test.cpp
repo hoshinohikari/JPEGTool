@@ -173,6 +173,35 @@ jpegtool::JpegImage make_labelled_image() {
 
 }  // namespace
 
+TEST(OrientationTransform, ReportsValidityAxisSwapAndNameForAllMappings) {
+  const std::array expected{
+      std::pair{jpegtool::DirectionTransform::identity, false},
+      std::pair{jpegtool::DirectionTransform::flip_horizontal, false},
+      std::pair{jpegtool::DirectionTransform::rotate_180, false},
+      std::pair{jpegtool::DirectionTransform::flip_vertical, false},
+      std::pair{jpegtool::DirectionTransform::transpose, true},
+      std::pair{jpegtool::DirectionTransform::rotate_90_cw, true},
+      std::pair{jpegtool::DirectionTransform::transverse, true},
+      std::pair{jpegtool::DirectionTransform::rotate_270_cw, true},
+  };
+  const std::array expected_names{
+      "identity", "flip_horizontal", "rotate_180", "flip_vertical",
+      "transpose", "rotate_90_cw", "transverse", "rotate_270_cw"};
+
+  for (std::size_t index = 0; index < expected.size(); ++index) {
+    const auto [transform, swaps_axes] = expected[index];
+    EXPECT_TRUE(jpegtool::direction_transform_is_valid(transform));
+    EXPECT_EQ(jpegtool::direction_transform_swaps_axes(transform), swaps_axes)
+        << static_cast<unsigned>(transform);
+    EXPECT_EQ(jpegtool::direction_transform_name(transform),
+              expected_names[index]);
+  }
+  constexpr auto invalid = static_cast<jpegtool::DirectionTransform>(0);
+  EXPECT_FALSE(jpegtool::direction_transform_is_valid(invalid));
+  EXPECT_FALSE(jpegtool::direction_transform_swaps_axes(invalid));
+  EXPECT_EQ(jpegtool::direction_transform_name(invalid), "unknown");
+}
+
 TEST(OrientationTransform, DisplayOrientationComposesBeforeExplicitOperation) {
   auto image = make_image(17, 9);
   add_orientation(image, 6);

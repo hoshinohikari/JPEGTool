@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -439,25 +440,15 @@ class LoggingSession {
 
 [[nodiscard]] std::string transform_name(
     jpegtool::DirectionTransform transform) {
-  switch (transform) {
-    case jpegtool::DirectionTransform::identity:
-      return "identity";
-    case jpegtool::DirectionTransform::flip_horizontal:
-      return "flip_horizontal";
-    case jpegtool::DirectionTransform::rotate_180:
-      return "rotate_180";
-    case jpegtool::DirectionTransform::flip_vertical:
-      return "flip_vertical";
-    case jpegtool::DirectionTransform::transpose:
-      return "transpose";
-    case jpegtool::DirectionTransform::rotate_90_cw:
-      return "rotate_90";
-    case jpegtool::DirectionTransform::transverse:
-      return "transverse";
-    case jpegtool::DirectionTransform::rotate_270_cw:
-      return "rotate_270";
+  const std::string_view name =
+      jpegtool::direction_transform_name(transform);
+  if (name == "rotate_90_cw") {
+    return "rotate_90";
   }
-  return "unknown";
+  if (name == "rotate_270_cw") {
+    return "rotate_270";
+  }
+  return std::string(name);
 }
 
 [[nodiscard]] std::string transform_suffix(
@@ -661,7 +652,9 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
 
 [[nodiscard]] CliResult<jpegtool::MemoryBudgetPlan> plan_process_memory(
     const LoadedJpeg& source, std::uint64_t target_image_bytes,
+    std::uint32_t output_width, std::uint32_t output_height,
     bool direction_requested, bool chroma_conversion, bool auto_chroma,
+    bool verify_output, bool analyze_quality,
     std::uint64_t chroma_workspace_bytes,
     const std::optional<std::uint64_t>& memory_limit_mib) {
   const auto source_image_bytes = image_memory_bytes(source.image);
@@ -672,103 +665,178 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
 
   const std::uint64_t output_estimate =
       std::max<std::uint64_t>(source.bytes.size(), target_image_bytes);
-  const std::array<jpegtool::MemoryAllocationEstimate, 2> reader_allocations{{
-      {"compressed input", source.bytes.size()},
-      {"retained source image", *source_image_bytes},
-  }};
-  const std::array<jpegtool::MemoryAllocationEstimate, 3> transform_allocations{{
-      {"compressed input", source.bytes.size()},
-      {"retained source image", *source_image_bytes},
-      {"transformed image", target_image_bytes},
-  }};
-  const std::array<jpegtool::MemoryAllocationEstimate, 5> encoding_allocations{{
-      {"compressed input", source.bytes.size()},
-      {"retained source image", *source_image_bytes},
-      {"transformed image", target_image_bytes},
-      {"metadata-prepared image", target_image_bytes},
-      {"encoded output estimate", output_estimate},
-  }};
-  std::expected<jpegtool::MemoryBudgetPlan, jpegtool::MemoryBudgetError> plan =
-      std::unexpected(jpegtool::MemoryBudgetError{
-          .code = jpegtool::MemoryBudgetErrorCode::overflow,
-          .message = "The processing memory plan could not be constructed.",
-      });
+  const std::uint64_t transformed_image_bytes =
+      direction_requested ? target_image_bytes : 0;
+
+  std::uint64_t chroma_basis_bytes = 0;
   if (chroma_conversion) {
-    const auto chroma_basis_bytes =
+    const auto basis_bytes =
         jpegtool::chroma_quantization_basis_memory_bytes(
-            source.image.info.width, source.image.info.height);
-    if (!chroma_basis_bytes) {
+            output_width, output_height);
+    if (!basis_bytes) {
       return std::unexpected(failure(
           ExitCode::file_or_resource, "process",
-          std::string(chroma_basis_bytes.error().message)));
+          std::string(basis_bytes.error().message)));
     }
-    const std::uint64_t transformed_image_bytes =
-        direction_requested ? target_image_bytes : 0;
-    const std::array<jpegtool::MemoryAllocationEstimate, 6>
-        chroma_allocations{{
-            {"compressed input", source.bytes.size()},
-            {"retained source image", *source_image_bytes},
-            {"transformed image", transformed_image_bytes},
-            {"converted 4:2:0 image", target_image_bytes},
-            {"unquantized target chroma basis", *chroma_basis_bytes},
-            {"chroma row workspace", chroma_workspace_bytes},
-        }};
-    if (auto_chroma) {
-      const auto chroma_basis_bytes =
-          jpegtool::chroma_quantization_basis_memory_bytes(
-              source.image.info.width, source.image.info.height);
-      if (!chroma_basis_bytes) {
-        return std::unexpected(failure(
-            ExitCode::file_or_resource, "process",
-            std::string(chroma_basis_bytes.error().message)));
-      }
-      const std::array<jpegtool::MemoryAllocationEstimate, 8>
-          chroma_encoding_allocations{{
-              {"compressed input", source.bytes.size()},
-              {"retained source image", *source_image_bytes},
-              {"transformed image", transformed_image_bytes},
-              {"candidate 4:2:0 image", target_image_bytes},
-              {"metadata-prepared candidate image", target_image_bytes},
-              {"retained unquantized chroma basis", *chroma_basis_bytes},
-              {"count-only destination buffer",
-               jpegtool::kJpegCountDestinationBufferSize},
-              {"encoded output estimate", output_estimate},
-          }};
-      const std::array<jpegtool::MemoryStageRequest, 4> stages{{
-          {jpegtool::MemoryStage::reader, reader_allocations},
-          {jpegtool::MemoryStage::transform, transform_allocations},
-          {jpegtool::MemoryStage::chroma_conversion, chroma_allocations},
-          {jpegtool::MemoryStage::encoding, chroma_encoding_allocations},
-      }};
-      plan = jpegtool::plan_memory_budget(stages, memory_limit_mib);
-    } else {
-      const std::array<jpegtool::MemoryAllocationEstimate, 6>
-          chroma_encoding_allocations{{
-              {"compressed input", source.bytes.size()},
-              {"retained source image", *source_image_bytes},
-              {"transformed image", transformed_image_bytes},
-              {"converted 4:2:0 image", target_image_bytes},
-              {"metadata-prepared image", target_image_bytes},
-              {"encoded output estimate", output_estimate},
-          }};
-      const std::array<jpegtool::MemoryStageRequest, 4> stages{{
-          {jpegtool::MemoryStage::reader, reader_allocations},
-          {jpegtool::MemoryStage::transform, transform_allocations},
-          {jpegtool::MemoryStage::chroma_conversion, chroma_allocations},
-          {jpegtool::MemoryStage::encoding, chroma_encoding_allocations},
-      }};
-      plan = jpegtool::plan_memory_budget(stages, memory_limit_mib);
-    }
-  } else {
-    const std::array<jpegtool::MemoryStageRequest, 3> stages{{
-        {jpegtool::MemoryStage::reader, reader_allocations},
-        {jpegtool::MemoryStage::transform, transform_allocations},
-        {jpegtool::MemoryStage::encoding, encoding_allocations},
-    }};
-    plan = jpegtool::plan_memory_budget(stages, memory_limit_mib);
+    chroma_basis_bytes = *basis_bytes;
   }
+
+  std::uint64_t analysis_workspace_bytes = 0;
+  if (analyze_quality) {
+    const auto analysis_bytes =
+        jpegtool::quality_analysis_workspace_memory_bytes(
+            output_width, output_height, 16);
+    if (!analysis_bytes) {
+      return std::unexpected(failure(
+          ExitCode::file_or_resource, "process",
+          analysis_bytes.error().message));
+    }
+    analysis_workspace_bytes = *analysis_bytes;
+  }
+
+  // These bounded vectors describe candidate tables, pairs, and trial records.
+  // Candidate image construction and count-only encoding remain serial, so a
+  // single candidate image and destination buffer are included at a time.
+  constexpr std::uint64_t kCandidateSearchBookkeepingBytes = 256 * 1024;
+  constexpr std::uint64_t kVerificationScratchBytes = 1024 * 1024;
+
+  std::vector<std::vector<jpegtool::MemoryAllocationEstimate>> allocation_sets;
+  std::vector<jpegtool::MemoryStageRequest> stages;
+  try {
+    allocation_sets.reserve(9);
+    stages.reserve(9);
+    const auto add_stage = [&](jpegtool::MemoryStage stage,
+                               std::initializer_list<
+                                   jpegtool::MemoryAllocationEstimate> live) {
+      allocation_sets.emplace_back(live);
+      const auto& allocations = allocation_sets.back();
+      stages.push_back(jpegtool::MemoryStageRequest{
+          .stage = stage,
+          .live_allocations = std::span<const jpegtool::MemoryAllocationEstimate>(
+              allocations.data(), allocations.size()),
+      });
+    };
+
+    add_stage(jpegtool::MemoryStage::reader,
+              {{"compressed input", source.bytes.size()},
+               {"retained source image", *source_image_bytes}});
+    add_stage(jpegtool::MemoryStage::transform,
+              {{"compressed input", source.bytes.size()},
+               {"retained source image", *source_image_bytes},
+               {"transformed image", transformed_image_bytes}});
+
+    if (chroma_conversion) {
+      add_stage(jpegtool::MemoryStage::chroma_conversion,
+                {{"compressed input", source.bytes.size()},
+                 {"retained source image", *source_image_bytes},
+                 {"transformed image", transformed_image_bytes},
+                 {"converted 4:2:0 image", target_image_bytes},
+                 {"unquantized target chroma basis", chroma_basis_bytes},
+                 {"chroma row workspace", chroma_workspace_bytes}});
+    }
+
+    if (auto_chroma) {
+      add_stage(jpegtool::MemoryStage::candidate_search,
+                {{"compressed input", source.bytes.size()},
+                 {"retained source image", *source_image_bytes},
+                 {"transformed image", transformed_image_bytes},
+                 {"unquantized target chroma basis", chroma_basis_bytes},
+                 {"bounded candidate and interval records",
+                  kCandidateSearchBookkeepingBytes}});
+      add_stage(jpegtool::MemoryStage::encoding,
+                {{"compressed input", source.bytes.size()},
+                 {"retained source image", *source_image_bytes},
+                 {"transformed image", transformed_image_bytes},
+                 {"retained unquantized chroma basis", chroma_basis_bytes},
+                 {"Q100 metadata-prepared candidate image",
+                  target_image_bytes},
+                 {"one serial candidate image", target_image_bytes},
+                 {"bounded candidate and trial records",
+                  kCandidateSearchBookkeepingBytes},
+                 {"count-only destination buffer",
+                  jpegtool::kJpegCountDestinationBufferSize},
+                 {"encoded output estimate", output_estimate}});
+    } else {
+      add_stage(jpegtool::MemoryStage::encoding,
+                {{"compressed input", source.bytes.size()},
+                 {"retained source image", *source_image_bytes},
+                 {"transformed image", transformed_image_bytes},
+                 {"converted 4:2:0 image",
+                  chroma_conversion ? target_image_bytes : 0},
+                 {"metadata-prepared image", target_image_bytes},
+                 {"encoded output estimate", output_estimate}});
+    }
+
+    if (verify_output) {
+      add_stage(jpegtool::MemoryStage::verification,
+                {{"compressed input", source.bytes.size()},
+                 {"retained source image", *source_image_bytes},
+                 {"transformed image", transformed_image_bytes},
+                 {"converted 4:2:0 image",
+                  chroma_conversion ? target_image_bytes : 0},
+                 {"metadata-prepared expected image", target_image_bytes},
+                 {"prepared encoded JPEG bytes", output_estimate},
+                 {"read-back JPEG bytes", output_estimate},
+                 {"read-back JPEG coefficient image", target_image_bytes},
+                 {"coefficient and metadata comparison scratch",
+                  kVerificationScratchBytes}});
+    }
+
+    if (analyze_quality) {
+      add_stage(jpegtool::MemoryStage::analysis,
+                {{"compressed input", source.bytes.size()},
+                 {"retained source image", *source_image_bytes},
+                 {"transformed image", transformed_image_bytes},
+                 {"processed output image",
+                  chroma_conversion ? target_image_bytes : 0},
+                 {"retained auto chroma basis",
+                  auto_chroma ? chroma_basis_bytes : 0},
+                 {"published JPEG bytes", output_estimate},
+                 {"quality analysis workspace", analysis_workspace_bytes}});
+      if (chroma_conversion) {
+        add_stage(jpegtool::MemoryStage::analysis,
+                  {{"compressed input", source.bytes.size()},
+                   {"retained source image", *source_image_bytes},
+                   {"transformed image", transformed_image_bytes},
+                   {"processed output image", target_image_bytes},
+                   {"published JPEG bytes", output_estimate},
+                   {"retained auto chroma basis",
+                    auto_chroma ? chroma_basis_bytes : 0},
+                   {"Q100 conversion basis", chroma_basis_bytes},
+                   {"Q100 chroma row workspace", chroma_workspace_bytes},
+                   {"Q100 converted image", target_image_bytes}});
+        add_stage(jpegtool::MemoryStage::analysis,
+                  {{"compressed input", source.bytes.size()},
+                   {"retained source image", *source_image_bytes},
+                   {"transformed image", transformed_image_bytes},
+                   {"processed output image", target_image_bytes},
+                   {"published JPEG bytes", output_estimate},
+                   {"retained auto chroma basis",
+                    auto_chroma ? chroma_basis_bytes : 0},
+                   {"Q100 converted image", target_image_bytes},
+                   {"Q100 metadata-prepared image", target_image_bytes},
+                   {"Q100 encoded JPEG bytes", output_estimate},
+                   {"quality analysis workspace", analysis_workspace_bytes}});
+      }
+    }
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(failure(
+        ExitCode::file_or_resource, "process",
+        "Not enough memory to create the processing memory plan."));
+  } catch (const std::length_error&) {
+    return std::unexpected(failure(
+        ExitCode::file_or_resource, "process",
+        "The processing memory plan exceeds addressable memory."));
+  }
+
+  auto plan = jpegtool::plan_memory_budget(stages, memory_limit_mib);
   if (!plan) {
     std::string message(plan.error().message);
+    if (plan.error().stage.has_value()) {
+      message += " Peak stage: ";
+      message += jpegtool::memory_stage_name(*plan.error().stage);
+      message += ".";
+    }
     if (plan.error().estimated_memory_bytes != 0) {
       message += " Estimated peak: ";
       message += std::to_string(plan.error().estimated_memory_bytes);
@@ -849,12 +917,24 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
   return static_cast<int>(ExitCode::imperfect_transform);
 }
 
+[[nodiscard]] int metadata_error_exit_code(
+    jpegtool::MetadataErrorCode code) {
+  if (code == jpegtool::MetadataErrorCode::resource_limit) {
+    return static_cast<int>(ExitCode::file_or_resource);
+  }
+  return static_cast<int>(ExitCode::unsupported_input);
+}
+
 [[nodiscard]] int publish_error_exit_code(
-    jpegtool::PublishErrorCode code) {
-  switch (code) {
+    const jpegtool::PublishError& error) {
+  switch (error.code) {
     case jpegtool::PublishErrorCode::invalid_argument:
       return static_cast<int>(ExitCode::invalid_arguments);
     case jpegtool::PublishErrorCode::metadata_failure:
+      if (error.metadata_error.has_value()) {
+        return metadata_error_exit_code(error.metadata_error->code);
+      }
+      return static_cast<int>(ExitCode::encoding_or_verification);
     case jpegtool::PublishErrorCode::encoding_failure:
     case jpegtool::PublishErrorCode::verification_read_failure:
     case jpegtool::PublishErrorCode::verification_failed:
@@ -1559,7 +1639,7 @@ read_published_jpeg_bytes(
   auto captured = jpegtool::capture_publish_input(requested_input);
   if (!captured) {
     return emit_failure(
-        CliFailure{publish_error_exit_code(captured.error().code), "process",
+        CliFailure{publish_error_exit_code(captured.error()), "process",
                    captured.error().message},
         command_line.json, logger);
   }
@@ -1607,6 +1687,12 @@ read_published_jpeg_bytes(
 
   const std::uint64_t target_image_estimate =
       image_memory_bytes(loaded->image).value_or(0);
+  const std::uint32_t output_width =
+      direction_plan.has_value() ? direction_plan->output_width
+                                 : loaded->image.info.width;
+  const std::uint32_t output_height =
+      direction_plan.has_value() ? direction_plan->output_height
+                                 : loaded->image.info.height;
   std::uint64_t chroma_workspace_estimate = 0;
   if (command_line.subsampling_used) {
     const std::uint32_t chroma_source_width =
@@ -1626,9 +1712,10 @@ read_published_jpeg_bytes(
     chroma_workspace_estimate = *workspace;
   }
   auto memory_plan = plan_process_memory(
-      *loaded, target_image_estimate, direction_requested,
-      command_line.subsampling_used, auto_chroma, chroma_workspace_estimate,
-      command_line.memory_limit_mib);
+      *loaded, target_image_estimate, output_width, output_height,
+      direction_requested, command_line.subsampling_used, auto_chroma,
+      command_line.verify, command_line.analyze_quality,
+      chroma_workspace_estimate, command_line.memory_limit_mib);
   if (!memory_plan) {
     return emit_failure(memory_plan.error(), command_line.json, logger);
   }
@@ -1694,6 +1781,19 @@ read_published_jpeg_bytes(
             command_line.json, logger);
       }
       basis_timer.finish();
+      if (logger) {
+        logger->info("Stage timing: chroma_source_idct = {:.3f} ms.",
+                     basis->phase_timings.source_idct_ms);
+        logger->info("Stage timing: chroma_horizontal_filter = {:.3f} ms.",
+                     basis->phase_timings.horizontal_filter_ms);
+        logger->info("Stage timing: chroma_vertical_filter = {:.3f} ms.",
+                     basis->phase_timings.vertical_filter_ms);
+        logger->info(
+            "Stage timing: chroma_target_dct_and_basis_overhead = {:.3f} ms.",
+            basis->phase_timings.target_dct_and_basis_overhead_ms);
+        logger->info("Stage timing: chroma_basis_internal_total = {:.3f} ms.",
+                     basis->phase_timings.basis_total_ms);
+      }
       auto_chroma_basis.emplace(std::move(*basis));
 
       std::array<jpegtool::JpegQuantizationTable, 2> source_chroma_tables;
@@ -1989,8 +2089,16 @@ read_published_jpeg_bytes(
                     command_line.chroma_filter,
                     static_cast<unsigned>(*command_line.fixed_chroma_quality));
     }
-    logger->debug("Estimated processing peak: {} bytes.",
-                  memory_plan->peak_memory_bytes);
+    for (const jpegtool::MemoryStageEstimate& stage : memory_plan->stages) {
+      logger->debug("Estimated {} stage: {} bytes.",
+                    jpegtool::memory_stage_name(stage.stage),
+                    stage.estimated_memory_bytes);
+    }
+    logger->debug("Estimated processing peak: {} bytes at {} stage.",
+                  memory_plan->peak_memory_bytes,
+                  memory_plan->peak_stage.has_value()
+                      ? jpegtool::memory_stage_name(*memory_plan->peak_stage)
+                      : std::string_view{"unknown"});
   }
 
   ScopedStageTimer final_encode_verify_timer(
@@ -2001,9 +2109,17 @@ read_published_jpeg_bytes(
       expected_final_encoded_bytes);
   if (!published) {
     return emit_failure(
-        CliFailure{publish_error_exit_code(published.error().code), "process",
+        CliFailure{publish_error_exit_code(published.error()), "process",
                    published.error().message},
         command_line.json, logger);
+  }
+  if (logger) {
+    logger->info("Stage timing: final_encode = {:.3f} ms.",
+                 published->final_encode_elapsed_ms);
+    logger->info("Stage timing: readback_verification = {:.3f} ms.",
+                 published->readback_verification_elapsed_ms);
+    logger->info("Stage timing: staging_and_publish = {:.3f} ms.",
+                 published->staging_and_publish_elapsed_ms);
   }
   final_encode_verify_timer.finish();
 
@@ -2011,31 +2127,15 @@ read_published_jpeg_bytes(
   std::optional<std::string> quality_analysis_error;
   if (command_line.analyze_quality) {
     std::optional<std::uint64_t> analysis_memory_limit;
-    bool memory_budget_available = true;
     if (memory_limit_bytes.has_value()) {
-      const std::uint64_t retained_peak = memory_plan->peak_memory_bytes;
-      if (retained_peak >= *memory_limit_bytes) {
-        memory_budget_available = false;
-      } else {
-        std::uint64_t remaining = *memory_limit_bytes - retained_peak;
-        if (published->bytes_written > remaining) {
-          memory_budget_available = false;
-        } else {
-          remaining -= published->bytes_written;
-          analysis_memory_limit = remaining;
-        }
-      }
+      analysis_memory_limit = *memory_limit_bytes;
     }
 
-    if (!memory_budget_available) {
-      quality_analysis_error =
-          "The configured memory limit leaves no room for the quality analysis workspace.";
+    auto output_bytes = read_published_jpeg_bytes(
+        published->output_path, analysis_memory_limit);
+    if (!output_bytes) {
+      quality_analysis_error = output_bytes.error();
     } else {
-      auto output_bytes = read_published_jpeg_bytes(
-          published->output_path, analysis_memory_limit);
-      if (!output_bytes) {
-        quality_analysis_error = output_bytes.error();
-      } else {
         const jpegtool::QualityAnalysisOptions analysis_options{
             .input_transform =
                 direction_plan.has_value()
@@ -2210,7 +2310,6 @@ read_published_jpeg_bytes(
             *quality_analysis_error += " bytes.";
           }
         }
-      }
     }
     if (quality_analysis_error.has_value()) {
       const std::string warning =
@@ -2431,21 +2530,7 @@ read_published_jpeg_bytes(
        true},
   }};
   const auto filter_name = [](jpegtool::ChromaFilter filter) {
-    switch (filter) {
-      case jpegtool::ChromaFilter::box:
-        return std::string{"box"};
-      case jpegtool::ChromaFilter::bilinear:
-        return std::string{"bilinear"};
-      case jpegtool::ChromaFilter::bicubic:
-        return std::string{"bicubic"};
-      case jpegtool::ChromaFilter::lanczos2:
-        return std::string{"lanczos2"};
-      case jpegtool::ChromaFilter::lanczos3:
-        return std::string{"lanczos3"};
-      case jpegtool::ChromaFilter::mitchell_netravali:
-        return std::string{"mitchell-netravali"};
-    }
-    return std::string{"unknown"};
+    return std::string(jpegtool::chroma_filter_name(filter));
   };
   const auto edge_name = [](jpegtool::ChromaEdgeRule edge) {
     return edge == jpegtool::ChromaEdgeRule::replicate

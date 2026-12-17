@@ -812,6 +812,11 @@ std::expected<JpegImage, JpegReadError> read_jpeg(
   }
 
   try {
+#ifdef JPEGTOOL_ENABLE_TEST_SEAMS
+    if (options.fail_result_allocation_for_testing) {
+      throw std::bad_alloc{};
+    }
+#endif
     JpegImage image;
     image.info = JpegImageInfo{
         .width = raw->width,

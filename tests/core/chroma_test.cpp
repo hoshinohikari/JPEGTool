@@ -73,6 +73,46 @@ jpegtool::JpegImage chroma_filter_experiment_image() {
   return image;
 }
 
+TEST(ChromaConversion, UsesCanonicalFilterNames) {
+  const std::array filters{
+      jpegtool::ChromaFilter::box,
+      jpegtool::ChromaFilter::bilinear,
+      jpegtool::ChromaFilter::bicubic,
+      jpegtool::ChromaFilter::lanczos2,
+      jpegtool::ChromaFilter::lanczos3,
+      jpegtool::ChromaFilter::mitchell_netravali,
+  };
+  const std::array names{
+      "box", "bilinear", "bicubic", "lanczos2", "lanczos3",
+      "mitchell-netravali",
+  };
+  for (std::size_t index = 0; index < filters.size(); ++index) {
+    EXPECT_EQ(jpegtool::chroma_filter_name(filters[index]), names[index]);
+  }
+  EXPECT_EQ(jpegtool::chroma_filter_name(
+                static_cast<jpegtool::ChromaFilter>(255)),
+            "unknown");
+}
+
+TEST(ChromaConversion, ReportsExclusiveBasisPhaseTimings) {
+  const auto basis = jpegtool::make_chroma_quantization_basis(
+      shared_table_444_image(), jpegtool::ChromaFilter::box);
+
+  ASSERT_TRUE(basis.has_value())
+      << (basis.has_value() ? "" : basis.error().message);
+  const auto& timings = basis->phase_timings;
+  const double phase_sum = timings.source_idct_ms +
+                           timings.horizontal_filter_ms +
+                           timings.vertical_filter_ms +
+                           timings.target_dct_and_basis_overhead_ms;
+  EXPECT_GT(timings.basis_total_ms, 0.0);
+  EXPECT_GE(timings.source_idct_ms, 0.0);
+  EXPECT_GE(timings.horizontal_filter_ms, 0.0);
+  EXPECT_GE(timings.vertical_filter_ms, 0.0);
+  EXPECT_GE(timings.target_dct_and_basis_overhead_ms, 0.0);
+  EXPECT_NEAR(phase_sum, timings.basis_total_ms, 1e-9);
+}
+
 TEST(ChromaConversion, BoxFilterMatchesReferenceAcrossBlockEdgeAndOddSize) {
   const jpegtool::JpegImage source = shared_table_444_image();
   const auto converted = jpegtool::downsample_chroma_to_420(

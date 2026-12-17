@@ -74,6 +74,16 @@ def add_exif_orientation(source, target, orientation):
     target.write_bytes(data[:2] + segment + data[2:])
 
 
+def add_app1_metadata(source, target, payload):
+    data = source.read_bytes()
+    assert data[:2] == b"\xff\xd8"
+    assert data[2:4] == b"\xff\xe0"
+    assert data[6:11] == b"JFIF\x00"
+    jfif_end = 4 + int.from_bytes(data[4:6], "big")
+    segment = b"\xff\xe1" + (len(payload) + 2).to_bytes(2, "big") + payload
+    target.write_bytes(data[:jfif_end] + segment + data[jfif_end:])
+
+
 def add_exif_ycbcr_positioning(source, target, positioning):
     tiff = (
         b"II*\x00\x08\x00\x00\x00"
@@ -164,6 +174,23 @@ def main():
     with tempfile.TemporaryDirectory(prefix="jpegtool cli ") as temporary:
         root = pathlib.Path(temporary)
         generated = make_fixture(cjpeg, root)
+        malformed_metadata = [
+            ("malformed EXIF", b"Exif\x00\x00II*\x00\xff\xff\xff\x7f"),
+            ("malformed XMP",
+             b"http://ns.adobe.com/xap/1.0/\x00<x:xmpmeta"),
+        ]
+        for name, payload in malformed_metadata:
+            malformed_input = root / f"{name}.jpg"
+            metadata_output = root / f"{name} output.jpg"
+            add_app1_metadata(generated, malformed_input, payload)
+            malformed_result = run(binary, malformed_input, "--optimize",
+                                   "-o", metadata_output, "--json")
+            assert malformed_result.returncode == 3, (
+                name, malformed_result.returncode, malformed_result.stderr,
+                malformed_result.stdout)
+            assert json.loads(malformed_result.stdout)["status"] == "error"
+            assert not metadata_output.exists(), name
+
         image_directory = root / "日文 path with spaces"
         image_directory.mkdir()
         source = image_directory / "portrait sample-日本.JPG"
@@ -465,8 +492,19 @@ def main():
         auto_analyzed_path = root / "auto quality analyzed.jpg"
         auto_analyzed = run(binary, odd_444, "--subsampling", "420", "--filter",
                             "box", "-o", auto_analyzed_path,
-                            "--analyze-quality", "--json")
+                            "--analyze-quality", "--verbose", "--json")
         assert auto_analyzed.returncode == 0, auto_analyzed.stderr
+        for stage_name in ("candidate search", "verification", "analysis"):
+            assert f"estimated {stage_name} stage:" in \
+                auto_analyzed.stderr.lower(), auto_analyzed.stderr
+        for phase_name in (
+            "chroma_source_idct", "chroma_horizontal_filter",
+            "chroma_vertical_filter", "chroma_target_dct_and_basis_overhead",
+            "chroma_basis_internal_total", "final_encode",
+            "readback_verification", "staging_and_publish",
+        ):
+            assert f"stage timing: {phase_name} = " in \
+                auto_analyzed.stderr.lower(), auto_analyzed.stderr
         auto_analyzed_report = json.loads(auto_analyzed.stdout)
         assert auto_analyzed_report["quality_analysis"] is not None
         assert auto_analyzed_report["quality_analysis"][

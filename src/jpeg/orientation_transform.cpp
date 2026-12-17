@@ -200,13 +200,8 @@ Matrix multiply(Matrix outer, Matrix inner) {
   };
 }
 
-bool swaps_axes(DirectionTransform transform) {
-  return static_cast<std::uint8_t>(transform) >= 5;
-}
-
 bool valid_transform(DirectionTransform transform) {
-  const auto value = static_cast<std::uint8_t>(transform);
-  return value >= 1 && value <= 8;
+  return direction_transform_is_valid(transform);
 }
 
 bool has_unrepresentable_chroma_position(
@@ -249,7 +244,8 @@ BlockCoordinate map_block(DirectionTransform transform, std::uint32_t x,
 std::int32_t transform_coefficient(DirectionTransform transform,
                                    std::uint32_t u, std::uint32_t v,
                                    const JpegBlock& source) {
-  const bool exchange_frequency_axes = swaps_axes(transform);
+  const bool exchange_frequency_axes =
+      direction_transform_swaps_axes(transform);
   const std::uint32_t source_u = exchange_frequency_axes ? v : u;
   const std::uint32_t source_v = exchange_frequency_axes ? u : v;
   std::int32_t value = source[source_v * 8 + source_u];
@@ -465,7 +461,7 @@ plan_direction_transform(const JpegImage& image,
         kYcbcrPositioningTag));
   }
 
-  const bool exchange_axes = swaps_axes(*transform);
+  const bool exchange_axes = direction_transform_swaps_axes(*transform);
   return DirectionTransformPlan{
       .transform = *transform,
       .reference = request.reference,
@@ -504,7 +500,8 @@ std::expected<JpegImage, DirectionTransformError> apply_direction_transform(
   if (auto aligned = check_alignment(image, plan.transform); !aligned) {
     return std::unexpected(aligned.error());
   }
-  const bool exchange_axes = swaps_axes(plan.transform);
+  const bool exchange_axes =
+      direction_transform_swaps_axes(plan.transform);
   const std::uint32_t expected_output_width =
       exchange_axes ? image.info.height : image.info.width;
   const std::uint32_t expected_output_height =
