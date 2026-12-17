@@ -62,6 +62,10 @@ target_link_libraries(jpegtool
     spdlog::spdlog
 )
 
+target_sources(jpegtool_core PRIVATE
+  src/core/memory_budget.cpp
+)
+
 if(JPEGTOOL_BUILD_TESTS)
   enable_testing()
 
@@ -98,4 +102,14 @@ if(JPEGTOOL_BUILD_TESTS)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_smoke.py"
       "$<TARGET_FILE:jpegtool>"
   )
+
+  add_executable(jpegtool_memory_budget_tests
+    tests/core/memory_budget_test.cpp
+  )
+  target_link_libraries(jpegtool_memory_budget_tests
+    PRIVATE
+      JPEGTool::core
+      GTest::gtest_main
+  )
+  gtest_discover_tests(jpegtool_memory_budget_tests)
 endif()
