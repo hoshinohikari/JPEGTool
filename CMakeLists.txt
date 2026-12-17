@@ -70,6 +70,10 @@ target_sources(jpegtool_core PRIVATE
   src/core/memory_budget.cpp
 )
 
+target_sources(jpegtool_core PRIVATE
+  src/jpeg/jpeg_writer.cpp
+)
+
 if(JPEGTOOL_BUILD_TESTS)
   enable_testing()
 
@@ -126,4 +130,14 @@ if(JPEGTOOL_BUILD_TESTS)
       GTest::gtest_main
   )
   gtest_discover_tests(jpegtool_memory_budget_tests)
+
+  add_executable(jpegtool_jpeg_writer_tests
+    tests/core/jpeg_writer_test.cpp
+  )
+  target_link_libraries(jpegtool_jpeg_writer_tests
+    PRIVATE
+      JPEGTool::core
+      GTest::gtest_main
+  )
+  gtest_discover_tests(jpegtool_jpeg_writer_tests)
 endif()
