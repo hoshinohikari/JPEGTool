@@ -20,6 +20,7 @@ find_package(spdlog CONFIG REQUIRED)
 add_library(jpegtool_core STATIC
   src/core/build_config.cpp
   src/core/version.cpp
+  src/jpeg/jpeg_reader.cpp
 )
 add_library(JPEGTool::core ALIAS jpegtool_core)
 
@@ -65,6 +66,7 @@ if(JPEGTOOL_BUILD_TESTS)
 
   add_executable(jpegtool_core_tests
     tests/core/version_test.cpp
+    tests/core/jpeg_reader_test.cpp
   )
   target_link_libraries(jpegtool_core_tests
     PRIVATE
