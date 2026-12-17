@@ -296,6 +296,9 @@ def main():
         assert box_report["output_size"] == {"width": 17, "height": 15}
         assert box_report["chroma_filter"] == "box", box_report
         assert box_report["chroma_quality"] == 100, box_report
+        assert box_report["chroma_quality_mode"] == "fixed", box_report
+        assert box_report["chroma_trial_encodes"] == 0, box_report
+        assert box_report["final_encodes"] == 1, box_report
         assert box_report["verification"] == "verified", box_report
         assert box_path.is_file()
         assert read_exif_ycbcr_positioning(box_path) is None
@@ -358,13 +361,51 @@ def main():
         assert quality77_tables[1]["quantization_table"] == \
             source_tables[1]["quantization_table"]
 
-        auto_path = root / "auto quality should fail.jpg"
-        auto_quality = run(binary, odd_444, "--subsampling", "420", "-o",
-                            auto_path, "--json")
-        assert auto_quality.returncode == 3, auto_quality.stderr
-        assert "Automatic chroma quality selection is not implemented" in \
-            json.loads(auto_quality.stdout)["message"]
-        assert not auto_path.exists()
+        auto_path = root / "auto quality output.jpg"
+        auto_repeat_path = root / "auto quality repeat.jpg"
+        auto_quality = run(binary, odd_444, "--subsampling", "420", "--filter",
+                           "box", "-o", auto_path, "--json")
+        assert auto_quality.returncode == 0, auto_quality.stderr
+        auto_report = json.loads(auto_quality.stdout)
+        assert auto_report["chroma_quality_mode"] == "auto", auto_report
+        assert auto_report["chroma_candidate_pairs"] > 0, auto_report
+        assert 1 <= auto_report["chroma_trial_encodes"] <= 8, auto_report
+        assert auto_report["final_encodes"] == 1, auto_report
+        assert auto_report["chroma_sample_error_increment_limit"] == 1.0, \
+            auto_report
+        assert auto_report["chroma_sample_error_increment_calibration_ticket"] \
+            == 17, auto_report
+        assert auto_path.is_file()
+
+        auto_repeat = run(binary, odd_444, "--subsampling", "420", "--filter",
+                          "box", "-o", auto_repeat_path, "--json")
+        assert auto_repeat.returncode == 0, auto_repeat.stderr
+        repeat_report = json.loads(auto_repeat.stdout)
+        assert auto_repeat_path.read_bytes() == auto_path.read_bytes()
+        assert repeat_report["chroma_trial_encodes"] == \
+            auto_report["chroma_trial_encodes"]
+        assert repeat_report["output_bytes"] == auto_report["output_bytes"]
+
+        fixed_q100_path = root / "fixed q100 reference.jpg"
+        fixed_q100 = run(binary, odd_444, "--subsampling", "420", "--filter",
+                         "box", "--chroma-quality", "100", "-o",
+                         fixed_q100_path, "--json")
+        assert fixed_q100.returncode == 0, fixed_q100.stderr
+        q100_report = json.loads(fixed_q100.stdout)
+        assert auto_report["output_bytes"] <= q100_report["output_bytes"], \
+            (auto_report, q100_report)
+        assert auto_report["chroma_q100_bytes"] == q100_report["output_bytes"], \
+            (auto_report, q100_report)
+        assert auto_report["chroma_minimum_measured_bytes"] == \
+            q100_report["output_bytes"], (auto_report, q100_report)
+
+        auto_y_compare = run(binary, odd_444, "--compare", auto_path, "--json")
+        assert auto_y_compare.returncode == 0, auto_y_compare.stderr
+        auto_y_report = json.loads(auto_y_compare.stdout)
+        assert auto_y_report["components"][0][
+            "differing_coefficient_count"] == 0, auto_y_report
+        assert auto_y_report["components"][0]["quantization_table"][
+            "differing_entry_count"] == 0, auto_y_report
 
         second_downsample = run(binary, source, "--subsampling", "420",
                                 "--chroma-quality", "100", "--json")

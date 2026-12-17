@@ -48,7 +48,13 @@ struct RawJpegWriteResult {
   unsigned int warning_count;
   char warnings[kMaxWarnings][JMSG_LENGTH_MAX];
   unsigned char* encoded_bytes;
-  unsigned long encoded_size;
+  std::uint64_t encoded_size;
+};
+
+struct JpegCountDestination {
+  jpeg_destination_mgr manager;
+  JOCTET buffer[kJpegCountDestinationBufferSize];
+  std::uint64_t bytes_written;
 };
 
 struct JpegWriterContext {
@@ -59,6 +65,7 @@ struct JpegWriterContext {
   jvirt_barray_ptr coefficient_arrays[3];
   unsigned char* encoded_bytes;
   unsigned long encoded_size;
+  JpegCountDestination count_destination;
 };
 
 static_assert(sizeof(JpegBlock) == sizeof(JBLOCK));
@@ -122,8 +129,51 @@ RawJpegWriteResult* finish_context(JpegWriterContext* context) {
   return result;
 }
 
+void initialize_count_destination(j_compress_ptr compressor) {
+  auto* destination =
+      reinterpret_cast<JpegCountDestination*>(compressor->dest);
+  destination->manager.next_output_byte = destination->buffer;
+  destination->manager.free_in_buffer = sizeof(destination->buffer);
+}
+
+boolean flush_count_destination(j_compress_ptr compressor) {
+  auto* destination =
+      reinterpret_cast<JpegCountDestination*>(compressor->dest);
+  if (destination->bytes_written >
+      std::numeric_limits<std::uint64_t>::max() - sizeof(destination->buffer)) {
+    return FALSE;
+  }
+  destination->bytes_written += sizeof(destination->buffer);
+  destination->manager.next_output_byte = destination->buffer;
+  destination->manager.free_in_buffer = sizeof(destination->buffer);
+  return TRUE;
+}
+
+void finish_count_destination(j_compress_ptr compressor) {
+  auto* destination =
+      reinterpret_cast<JpegCountDestination*>(compressor->dest);
+  const std::uint64_t final_bytes =
+      sizeof(destination->buffer) - destination->manager.free_in_buffer;
+  if (destination->bytes_written >
+      std::numeric_limits<std::uint64_t>::max() - final_bytes) {
+    ERREXIT(compressor, JERR_BUFFER_SIZE);
+  }
+  destination->bytes_written += final_bytes;
+}
+
+void install_count_destination(JpegWriterContext* context) {
+  context->count_destination.manager.init_destination =
+      initialize_count_destination;
+  context->count_destination.manager.empty_output_buffer =
+      flush_count_destination;
+  context->count_destination.manager.term_destination =
+      finish_count_destination;
+  context->compressor.dest = &context->count_destination.manager;
+}
+
 RawJpegWriteResult* write_with_libjpeg(const JpegImage* image,
-                                       JpegScanMode scan_mode) {
+                                       JpegScanMode scan_mode,
+                                       bool count_only) {
   RawJpegWriteResult* result =
       static_cast<RawJpegWriteResult*>(std::calloc(1, sizeof(RawJpegWriteResult)));
   if (result == nullptr) {
@@ -155,8 +205,12 @@ RawJpegWriteResult* write_with_libjpeg(const JpegImage* image,
   context->error.manager.emit_message = jpeg_writer_emit_message;
   context->create_called = 1;
   jpeg_create_compress(&context->compressor);
-  jpeg_mem_dest(&context->compressor, &context->encoded_bytes,
-                &context->encoded_size);
+  if (count_only) {
+    install_count_destination(context);
+  } else {
+    jpeg_mem_dest(&context->compressor, &context->encoded_bytes,
+                  &context->encoded_size);
+  }
 
   jpeg_compress_struct* compressor = &context->compressor;
   compressor->image_width = image->info.width;
@@ -269,7 +323,9 @@ RawJpegWriteResult* write_with_libjpeg(const JpegImage* image,
   jpeg_finish_compress(compressor);
   result->status = RawWriteStatus::success;
   result->encoded_bytes = context->encoded_bytes;
-  result->encoded_size = context->encoded_size;
+  result->encoded_size = count_only
+                             ? context->count_destination.bytes_written
+                             : context->encoded_size;
   context->encoded_bytes = nullptr;
   return finish_context(context);
 }
@@ -438,7 +494,7 @@ write_jpeg_coefficients(const JpegImage& image, JpegWriteOptions options) {
                  ? JpegScanMode::progressive
                  : JpegScanMode::sequential)
           : options.scan_mode;
-  RawJpegWriteResult* raw = write_with_libjpeg(&image, scan_mode);
+  RawJpegWriteResult* raw = write_with_libjpeg(&image, scan_mode, false);
   if (raw == nullptr) {
     return std::unexpected(make_error(
         JpegWriteErrorCode::encoding_failure,
@@ -476,6 +532,47 @@ write_jpeg_coefficients(const JpegImage& image, JpegWriteOptions options) {
         JpegWriteErrorCode::encoding_failure,
         "The encoded JPEG stream is too large to retain in memory."));
   }
+}
+
+std::expected<std::uint64_t, JpegWriteError> count_jpeg_coefficients(
+    const JpegImage& image, JpegWriteOptions options) {
+  JpegWriteError validation_error;
+  if (!validate_image(image, options, &validation_error)) {
+    return std::unexpected(std::move(validation_error));
+  }
+
+  const JpegScanMode scan_mode =
+      options.scan_mode == JpegScanMode::preserve
+          ? (image.info.encoding == JpegEncoding::progressive
+                 ? JpegScanMode::progressive
+                 : JpegScanMode::sequential)
+          : options.scan_mode;
+  RawJpegWriteResult* raw = write_with_libjpeg(&image, scan_mode, true);
+  if (raw == nullptr) {
+    return std::unexpected(make_error(
+        JpegWriteErrorCode::encoding_failure,
+        "Not enough memory to allocate JPEG writer state."));
+  }
+  const std::unique_ptr<RawJpegWriteResult, decltype(&free_raw_result)> guard(
+      raw, free_raw_result);
+  if (raw->status != RawWriteStatus::success) {
+    JpegWriteError error = make_error(
+        JpegWriteErrorCode::encoding_failure,
+        raw->message[0] == '\0'
+            ? "libjpeg could not count the encoded coefficients."
+            : raw->message);
+    error.warnings.reserve(raw->warning_count);
+    for (unsigned int index = 0; index < raw->warning_count; ++index) {
+      error.warnings.emplace_back(raw->warnings[index]);
+    }
+    return std::unexpected(std::move(error));
+  }
+  if (raw->encoded_size == 0) {
+    return std::unexpected(make_error(
+        JpegWriteErrorCode::encoding_failure,
+        "libjpeg returned an invalid encoded byte count."));
+  }
+  return raw->encoded_size;
 }
 
 }  // namespace jpegtool

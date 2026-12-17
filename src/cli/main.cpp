@@ -7,6 +7,7 @@
 #include <spdlog/spdlog.h>
 
 #include "jpegtool/coefficient_compare.hpp"
+#include "jpegtool/auto_chroma.hpp"
 #include "jpegtool/chroma.hpp"
 #include "jpegtool/jpeg_reader.hpp"
 #include "jpegtool/jpeg_writer.hpp"
@@ -212,6 +213,15 @@ struct ProcessReport {
   std::string output_sampling;
   std::optional<std::string> chroma_filter;
   std::optional<std::uint8_t> chroma_quality;
+  std::optional<std::string> chroma_quality_mode;
+  std::uint64_t chroma_candidate_pairs{};
+  std::uint32_t chroma_trial_encodes{};
+  std::uint32_t final_encodes{1};
+  std::optional<std::uint64_t> chroma_q100_bytes;
+  std::optional<std::uint64_t> chroma_minimum_measured_bytes;
+  std::optional<double> chroma_sample_error_increment_limit;
+  std::optional<std::uint8_t>
+      chroma_sample_error_increment_calibration_ticket;
   std::string encoding;
   bool optimized{};
   bool auto_orient{};
@@ -582,7 +592,7 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
 
 [[nodiscard]] CliResult<jpegtool::MemoryBudgetPlan> plan_process_memory(
     const LoadedJpeg& source, std::uint64_t target_image_bytes,
-    bool direction_requested, bool chroma_conversion,
+    bool direction_requested, bool chroma_conversion, bool auto_chroma,
     std::uint64_t chroma_workspace_bytes,
     const std::optional<std::uint64_t>& memory_limit_mib) {
   const auto source_image_bytes = image_memory_bytes(source.image);
@@ -634,22 +644,52 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
             {"unquantized target chroma basis", *chroma_basis_bytes},
             {"chroma row workspace", chroma_workspace_bytes},
         }};
-    const std::array<jpegtool::MemoryAllocationEstimate, 6>
-        chroma_encoding_allocations{{
-            {"compressed input", source.bytes.size()},
-            {"retained source image", *source_image_bytes},
-            {"transformed image", transformed_image_bytes},
-            {"converted 4:2:0 image", target_image_bytes},
-            {"metadata-prepared image", target_image_bytes},
-            {"encoded output estimate", output_estimate},
-        }};
-    const std::array<jpegtool::MemoryStageRequest, 4> stages{{
-        {jpegtool::MemoryStage::reader, reader_allocations},
-        {jpegtool::MemoryStage::transform, transform_allocations},
-        {jpegtool::MemoryStage::chroma_conversion, chroma_allocations},
-        {jpegtool::MemoryStage::encoding, chroma_encoding_allocations},
-    }};
-    plan = jpegtool::plan_memory_budget(stages, memory_limit_mib);
+    if (auto_chroma) {
+      const auto chroma_basis_bytes =
+          jpegtool::chroma_quantization_basis_memory_bytes(
+              source.image.info.width, source.image.info.height);
+      if (!chroma_basis_bytes) {
+        return std::unexpected(failure(
+            ExitCode::file_or_resource, "process",
+            std::string(chroma_basis_bytes.error().message)));
+      }
+      const std::array<jpegtool::MemoryAllocationEstimate, 8>
+          chroma_encoding_allocations{{
+              {"compressed input", source.bytes.size()},
+              {"retained source image", *source_image_bytes},
+              {"transformed image", transformed_image_bytes},
+              {"candidate 4:2:0 image", target_image_bytes},
+              {"metadata-prepared candidate image", target_image_bytes},
+              {"retained unquantized chroma basis", *chroma_basis_bytes},
+              {"count-only destination buffer",
+               jpegtool::kJpegCountDestinationBufferSize},
+              {"encoded output estimate", output_estimate},
+          }};
+      const std::array<jpegtool::MemoryStageRequest, 4> stages{{
+          {jpegtool::MemoryStage::reader, reader_allocations},
+          {jpegtool::MemoryStage::transform, transform_allocations},
+          {jpegtool::MemoryStage::chroma_conversion, chroma_allocations},
+          {jpegtool::MemoryStage::encoding, chroma_encoding_allocations},
+      }};
+      plan = jpegtool::plan_memory_budget(stages, memory_limit_mib);
+    } else {
+      const std::array<jpegtool::MemoryAllocationEstimate, 6>
+          chroma_encoding_allocations{{
+              {"compressed input", source.bytes.size()},
+              {"retained source image", *source_image_bytes},
+              {"transformed image", transformed_image_bytes},
+              {"converted 4:2:0 image", target_image_bytes},
+              {"metadata-prepared image", target_image_bytes},
+              {"encoded output estimate", output_estimate},
+          }};
+      const std::array<jpegtool::MemoryStageRequest, 4> stages{{
+          {jpegtool::MemoryStage::reader, reader_allocations},
+          {jpegtool::MemoryStage::transform, transform_allocations},
+          {jpegtool::MemoryStage::chroma_conversion, chroma_allocations},
+          {jpegtool::MemoryStage::encoding, chroma_encoding_allocations},
+      }};
+      plan = jpegtool::plan_memory_budget(stages, memory_limit_mib);
+    }
   } else {
     const std::array<jpegtool::MemoryStageRequest, 3> stages{{
         {jpegtool::MemoryStage::reader, reader_allocations},
@@ -1401,13 +1441,8 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
                 "The input is already 4:2:0; a second chroma downsampling is not allowed."),
         command_line.json, logger);
   }
-  if (command_line.subsampling_used &&
-      !command_line.fixed_chroma_quality.has_value()) {
-    return emit_failure(
-        failure(ExitCode::unsupported_input, "process",
-                "Automatic chroma quality selection is not implemented yet; specify --chroma-quality 1..100."),
-        command_line.json, logger);
-  }
+  const bool auto_chroma = command_line.subsampling_used &&
+                           !command_line.fixed_chroma_quality.has_value();
   const bool direction_requested =
       command_line.auto_orient || !command_line.operations.empty();
   const jpegtool::DirectionRequest direction_request{
@@ -1453,7 +1488,7 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
   }
   auto memory_plan = plan_process_memory(
       *loaded, target_image_estimate, direction_requested,
-      command_line.subsampling_used, chroma_workspace_estimate,
+      command_line.subsampling_used, auto_chroma, chroma_workspace_estimate,
       command_line.memory_limit_mib);
   if (!memory_plan) {
     return emit_failure(memory_plan.error(), command_line.json, logger);
@@ -1475,31 +1510,260 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
     transformed_image = &*transformed_storage;
   }
 
+  const jpegtool::MetadataTransformRequest metadata_request{
+      .direction = direction_plan.has_value()
+                       ? direction_plan->transform
+                       : jpegtool::DirectionTransform::identity,
+      .chroma_resampled = command_line.subsampling_used,
+      .normalize_orientation = direction_requested,
+  };
+  const jpegtool::JpegWriteOptions write_options{
+      .scan_mode = scan_mode(command_line.encoding),
+  };
+
   std::optional<jpegtool::JpegImage> chroma_storage;
   const jpegtool::JpegImage* process_image = transformed_image;
+  std::optional<jpegtool::ChromaQuantizationBasis> auto_chroma_basis;
+  std::vector<jpegtool::AutoChromaCandidatePair> auto_chroma_pairs;
+  std::vector<jpegtool::AutoChromaTrialResult> auto_chroma_trials;
+  std::optional<jpegtool::AutoChromaSelection> auto_chroma_selection;
+  std::optional<std::uint64_t> expected_final_encoded_bytes;
   if (command_line.subsampling_used) {
     const jpegtool::ChromaFilter filter =
         command_line.chroma_filter == "box" ? jpegtool::ChromaFilter::box
                                               : jpegtool::ChromaFilter::lanczos3;
-    auto converted = jpegtool::downsample_chroma_to_420(
-        *transformed_image,
-        {.filter = filter,
-         .quality = *command_line.fixed_chroma_quality});
-    if (!converted) {
-      const ExitCode code =
-          converted.error().code ==
-                  jpegtool::ChromaConversionErrorCode::allocation_failure
-              ? ExitCode::file_or_resource
-              : converted.error().code ==
-                        jpegtool::ChromaConversionErrorCode::unsupported_sampling
-                    ? ExitCode::unsupported_input
-                    : ExitCode::encoding_or_verification;
-      return emit_failure(
-          failure(code, "process", converted.error().message),
-          command_line.json, logger);
+    if (auto_chroma) {
+      constexpr double kProvisionalSampleErrorIncrementLimit = 1.0;
+      if (logger) {
+        logger->warn(
+            "Auto chroma uses provisional sample-error increment T=1.0; calibration is pending ticket 17.");
+      }
+
+      auto basis =
+          jpegtool::make_chroma_quantization_basis(*transformed_image, filter);
+      if (!basis) {
+        const ExitCode code =
+            basis.error().code ==
+                    jpegtool::ChromaConversionErrorCode::allocation_failure
+                ? ExitCode::file_or_resource
+                : ExitCode::encoding_or_verification;
+        return emit_failure(
+            failure(code, "process", basis.error().message),
+            command_line.json, logger);
+      }
+      auto_chroma_basis.emplace(std::move(*basis));
+
+      std::array<jpegtool::JpegQuantizationTable, 2> source_chroma_tables;
+      for (std::size_t chroma_index = 0; chroma_index < 2; ++chroma_index) {
+        const jpegtool::JpegComponent& component =
+            transformed_image->components[chroma_index + 1];
+        if (component.quantization_table_id >=
+                transformed_image->quantization_tables.size() ||
+            !transformed_image
+                 ->quantization_tables[component.quantization_table_id]
+                 .has_value()) {
+          return emit_failure(
+              failure(ExitCode::unsupported_input, "process",
+                      "A source chroma component references a missing quantization table."),
+              command_line.json, logger);
+        }
+        source_chroma_tables[chroma_index] =
+            *transformed_image
+                 ->quantization_tables[component.quantization_table_id];
+      }
+
+      const jpegtool::ChromaCandidateSearchLimits search_limits{
+          .rmse_slack = 0.25,
+          .block_max_slack = 1.0,
+          .sample_error_increment_limit =
+              kProvisionalSampleErrorIncrementLimit,
+      };
+      auto candidate_search = jpegtool::search_chroma_candidates(
+          *auto_chroma_basis, source_chroma_tables, search_limits);
+      if (!candidate_search) {
+        const ExitCode code =
+            candidate_search.error().code ==
+                    jpegtool::ChromaCandidateSearchErrorCode::allocation_failure
+                ? ExitCode::file_or_resource
+                : ExitCode::encoding_or_verification;
+        return emit_failure(
+            failure(code, "process", candidate_search.error().message),
+            command_line.json, logger);
+      }
+      if (logger) {
+        constexpr std::array<std::string_view, 2> component_names{"Cb", "Cr"};
+        for (std::size_t component_index = 0; component_index < 2;
+             ++component_index) {
+          const auto& component_search =
+              candidate_search->components[component_index];
+          for (std::size_t candidate_index = 0;
+               candidate_index < component_search.candidates.size();
+               ++candidate_index) {
+            const auto& candidate =
+                component_search.candidates[candidate_index];
+            std::string reason = candidate.qualifies ? "qualifies" : "rejected:";
+            if (!candidate.qualifies) {
+              bool has_reason = false;
+              if (candidate.metrics.rmse > candidate.metrics.q100_rmse + 0.25) {
+                reason += " RMSE exceeds Q100 + 0.25;";
+                has_reason = true;
+              }
+              if (candidate.metrics.maximum_block_error_increment > 1.0) {
+                reason += " block maximum error increment exceeds 1.0;";
+                has_reason = true;
+              }
+              if (candidate.metrics.maximum_sample_error_increment >
+                  kProvisionalSampleErrorIncrementLimit) {
+                reason += " sample error increment exceeds provisional T=1.0 (ticket 17 pending);";
+                has_reason = true;
+              }
+              if (!has_reason) {
+                reason += " candidate failed the configured quality limits;";
+              }
+            }
+            logger->debug(
+                "Auto {} component candidate {} {}: RMSE {}, block increment {}, sample increment {}.",
+                component_names[component_index], candidate_index, reason,
+                candidate.metrics.rmse,
+                candidate.metrics.maximum_block_error_increment,
+                candidate.metrics.maximum_sample_error_increment);
+          }
+        }
+      }
+
+      auto pairs = jpegtool::generate_auto_chroma_candidate_pairs(
+          *auto_chroma_basis, *candidate_search);
+      if (!pairs) {
+        const ExitCode code =
+            pairs.error().code ==
+                    jpegtool::AutoChromaErrorCode::allocation_failure
+                ? ExitCode::file_or_resource
+                : ExitCode::encoding_or_verification;
+        return emit_failure(
+            failure(code, "process", pairs.error().message),
+            command_line.json, logger);
+      }
+      auto_chroma_pairs = std::move(*pairs);
+      auto trial_plan = jpegtool::plan_auto_chroma_trials(auto_chroma_pairs);
+      if (!trial_plan) {
+        return emit_failure(
+            failure(ExitCode::encoding_or_verification, "process",
+                    trial_plan.error().message),
+            command_line.json, logger);
+      }
+
+      const auto q100_pair = std::find_if(
+          auto_chroma_pairs.begin(), auto_chroma_pairs.end(),
+          [](const jpegtool::AutoChromaCandidatePair& pair) {
+            return pair.is_q100;
+          });
+      if (q100_pair == auto_chroma_pairs.end()) {
+        return emit_failure(
+            failure(ExitCode::encoding_or_verification, "process",
+                    "The auto chroma candidate set is missing Q100."),
+            command_line.json, logger);
+      }
+      std::optional<jpegtool::MetadataPreparation> metadata_prepared;
+      {
+        auto q100_image = jpegtool::make_auto_chroma_candidate_image(
+            *transformed_image, *auto_chroma_basis, *q100_pair);
+        if (!q100_image) {
+          return emit_failure(
+              failure(ExitCode::encoding_or_verification, "process",
+                      q100_image.error().message),
+              command_line.json, logger);
+        }
+        auto prepared = jpegtool::prepare_metadata_for_write(
+            loaded->image, *q100_image, metadata_request);
+        if (!prepared) {
+          return emit_failure(
+              failure(ExitCode::encoding_or_verification, "process",
+                      "Metadata preflight failed: " +
+                          prepared.error().message),
+              command_line.json, logger);
+        }
+        metadata_prepared.emplace(std::move(*prepared));
+      }
+
+      auto_chroma_trials.reserve(trial_plan->size());
+      for (const std::size_t pair_index : *trial_plan) {
+        auto candidate_image = jpegtool::make_auto_chroma_candidate_image(
+            metadata_prepared->image, *auto_chroma_basis,
+            auto_chroma_pairs[pair_index]);
+        if (!candidate_image) {
+          return emit_failure(
+              failure(ExitCode::encoding_or_verification, "process",
+                      candidate_image.error().message),
+              command_line.json, logger);
+        }
+        auto byte_count = jpegtool::count_jpeg_coefficients(
+            *candidate_image, write_options);
+        if (!byte_count) {
+          return emit_failure(
+              failure(ExitCode::encoding_or_verification, "process",
+                      "Auto chroma trial encoding failed: " +
+                          byte_count.error().message),
+              command_line.json, logger);
+        }
+        auto_chroma_trials.push_back(jpegtool::AutoChromaTrialResult{
+            .pair_index = pair_index,
+            .encoded_bytes = *byte_count,
+        });
+      }
+
+      auto selection = jpegtool::select_auto_chroma_candidate(
+          auto_chroma_pairs, auto_chroma_trials);
+      if (!selection) {
+        return emit_failure(
+            failure(ExitCode::encoding_or_verification, "process",
+                    selection.error().message),
+            command_line.json, logger);
+      }
+      auto_chroma_selection.emplace(std::move(*selection));
+      const auto selected_trial = std::find_if(
+          auto_chroma_trials.begin(), auto_chroma_trials.end(),
+          [&](const jpegtool::AutoChromaTrialResult& trial) {
+            return trial.pair_index == auto_chroma_selection->pair_index;
+          });
+      if (selected_trial == auto_chroma_trials.end()) {
+        return emit_failure(
+            failure(ExitCode::encoding_or_verification, "process",
+                    "The selected auto chroma pair has no completed trial."),
+            command_line.json, logger);
+      }
+      expected_final_encoded_bytes = selected_trial->encoded_bytes;
+      auto final_candidate = jpegtool::make_auto_chroma_candidate_image(
+          *transformed_image, *auto_chroma_basis,
+          auto_chroma_pairs[auto_chroma_selection->pair_index]);
+      if (!final_candidate) {
+        return emit_failure(
+            failure(ExitCode::encoding_or_verification, "process",
+                    final_candidate.error().message),
+            command_line.json, logger);
+      }
+      chroma_storage.emplace(std::move(*final_candidate));
+      process_image = &*chroma_storage;
+    } else {
+      auto converted = jpegtool::downsample_chroma_to_420(
+          *transformed_image,
+          {.filter = filter,
+           .quality = *command_line.fixed_chroma_quality});
+      if (!converted) {
+        const ExitCode code =
+            converted.error().code ==
+                    jpegtool::ChromaConversionErrorCode::allocation_failure
+                ? ExitCode::file_or_resource
+                : converted.error().code ==
+                          jpegtool::ChromaConversionErrorCode::unsupported_sampling
+                      ? ExitCode::unsupported_input
+                      : ExitCode::encoding_or_verification;
+        return emit_failure(
+            failure(code, "process", converted.error().message),
+            command_line.json, logger);
+      }
+      chroma_storage.emplace(std::move(*converted));
+      process_image = &*chroma_storage;
     }
-    chroma_storage.emplace(std::move(*converted));
-    process_image = &*chroma_storage;
   }
 
   const std::filesystem::path output_path =
@@ -1512,16 +1776,6 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
                     : jpegtool::DirectionTransform::identity,
                 direction_requested);
 
-  const jpegtool::MetadataTransformRequest metadata_request{
-      .direction = direction_plan.has_value()
-                       ? direction_plan->transform
-                       : jpegtool::DirectionTransform::identity,
-      .chroma_resampled = command_line.subsampling_used,
-      .normalize_orientation = direction_requested,
-  };
-  const jpegtool::JpegWriteOptions write_options{
-      .scan_mode = scan_mode(command_line.encoding),
-  };
   const jpegtool::PublishOptions publish_options{
       .verify = command_line.verify,
       .overwrite = command_line.overwrite,
@@ -1537,7 +1791,47 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
     if (command_line.auto_orient) {
       logger->debug("Applying the stored EXIF orientation.");
     }
-    if (command_line.subsampling_used) {
+    if (auto_chroma) {
+      logger->debug(
+          "Auto chroma evaluated {} qualified table pairs with {} count-only trials; final encode follows.",
+          auto_chroma_pairs.size(), auto_chroma_trials.size());
+      for (std::size_t pair_index = 0;
+           pair_index < auto_chroma_pairs.size(); ++pair_index) {
+        const jpegtool::AutoChromaCandidatePair& pair =
+            auto_chroma_pairs[pair_index];
+        const auto trial = std::find_if(
+            auto_chroma_trials.begin(), auto_chroma_trials.end(),
+            [pair_index](const jpegtool::AutoChromaTrialResult& item) {
+              return item.pair_index == pair_index;
+            });
+        std::string reason;
+        if (trial == auto_chroma_trials.end()) {
+          reason = "not trialed: outside the eight-trial cost budget";
+        } else if (pair.is_q100) {
+          reason = "Q100 baseline";
+        } else if (trial->encoded_bytes >=
+                   auto_chroma_selection->q100_bytes) {
+          reason = "rejected: not strictly smaller than Q100";
+        } else if (std::find(
+                       auto_chroma_selection->volume_band_pair_indices.begin(),
+                       auto_chroma_selection->volume_band_pair_indices.end(),
+                       pair_index) ==
+                   auto_chroma_selection->volume_band_pair_indices.end()) {
+          reason = "rejected: outside the final 1% volume band";
+        } else if (pair_index == auto_chroma_selection->pair_index) {
+          reason = "selected by the five-key ranking";
+        } else {
+          reason = "inside the volume band; lower-ranked than the winner";
+        }
+        logger->debug(
+            "Auto pair {} estimated entropy cost {}; measured bytes {}; {}.",
+            pair.generation_order, pair.estimated_entropy_cost,
+            trial == auto_chroma_trials.end()
+                ? std::string("not measured")
+                : std::to_string(trial->encoded_bytes),
+            reason);
+      }
+    } else if (command_line.subsampling_used) {
       logger->debug("Downsampling chroma with {} at fixed quality {}.",
                     command_line.chroma_filter,
                     static_cast<unsigned>(*command_line.fixed_chroma_quality));
@@ -1548,7 +1842,8 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
 
   auto published = jpegtool::write_and_publish_jpeg(
       *captured, output_path, loaded->image, *process_image,
-      metadata_request, write_options, publish_options);
+      metadata_request, write_options, publish_options,
+      expected_final_encoded_bytes);
   if (!published) {
     return emit_failure(
         CliFailure{publish_error_exit_code(published.error().code), "process",
@@ -1578,6 +1873,27 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
                            ? std::optional<std::string>{command_line.chroma_filter}
                            : std::nullopt,
       .chroma_quality = command_line.fixed_chroma_quality,
+      .chroma_quality_mode =
+          command_line.subsampling_used
+              ? std::optional<std::string>{auto_chroma ? "auto" : "fixed"}
+              : std::nullopt,
+      .chroma_candidate_pairs = auto_chroma_pairs.size(),
+      .chroma_trial_encodes =
+          static_cast<std::uint32_t>(auto_chroma_trials.size()),
+      .final_encodes = 1,
+      .chroma_q100_bytes =
+          auto_chroma_selection.has_value()
+              ? std::optional<std::uint64_t>{auto_chroma_selection->q100_bytes}
+              : std::nullopt,
+      .chroma_minimum_measured_bytes =
+          auto_chroma_selection.has_value()
+              ? std::optional<std::uint64_t>{
+                    auto_chroma_selection->minimum_measured_bytes}
+              : std::nullopt,
+      .chroma_sample_error_increment_limit =
+          auto_chroma ? std::optional<double>{1.0} : std::nullopt,
+      .chroma_sample_error_increment_calibration_ticket =
+          auto_chroma ? std::optional<std::uint8_t>{17} : std::nullopt,
       .encoding = output_encoding_name(command_line, loaded->image),
       .optimized = command_line.optimize,
       .auto_orient = command_line.auto_orient,
@@ -1638,10 +1954,26 @@ image_memory_bytes(const jpegtool::JpegImage& image) {
             << " bytes (change " << report.size_change_bytes << ")\n"
             << "Verification: " << report.verification << "; estimated memory: "
             << report.estimated_memory_bytes << " bytes\n";
-  if (report.chroma_filter.has_value() && report.chroma_quality.has_value()) {
+  if (report.chroma_filter.has_value()) {
     std::cout << "Chroma conversion: 4:4:4 -> 4:2:0; filter "
-              << *report.chroma_filter << "; fixed quality "
-              << static_cast<unsigned>(*report.chroma_quality) << '\n';
+              << *report.chroma_filter;
+    if (report.chroma_quality_mode == "auto") {
+      std::cout << "; auto; candidate pairs "
+                << report.chroma_candidate_pairs << "; count-only trials "
+                << report.chroma_trial_encodes << "; final encodes "
+                << report.final_encodes << '\n'
+                << "Provisional sample-error increment T: "
+                << *report.chroma_sample_error_increment_limit
+                << " (calibration pending ticket "
+                << static_cast<unsigned>(
+                       *report.chroma_sample_error_increment_calibration_ticket)
+                << ")\n";
+    } else {
+      std::cout << "; fixed quality "
+                << static_cast<unsigned>(*report.chroma_quality) << "; trial encodes "
+                << report.chroma_trial_encodes << "; final encodes "
+                << report.final_encodes << '\n';
+    }
   }
   for (const std::string& warning : report.warnings) {
     std::cout << "Warning: " << warning << '\n';

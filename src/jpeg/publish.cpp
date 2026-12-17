@@ -883,7 +883,8 @@ std::expected<PublishResult, PublishError> write_and_publish_jpeg(
     const PublishInputFile& input, const std::filesystem::path& target,
     const JpegImage& source_image, const JpegImage& transformed_image,
     MetadataTransformRequest metadata_request,
-    JpegWriteOptions write_options, PublishOptions publish_options) {
+    JpegWriteOptions write_options, PublishOptions publish_options,
+    std::optional<std::uint64_t> expected_encoded_byte_count) {
   auto metadata =
       prepare_metadata_for_write(source_image, transformed_image,
                                  metadata_request);
@@ -901,6 +902,12 @@ std::expected<PublishResult, PublishError> write_and_publish_jpeg(
                             "JPEG encoding failed: " + encoded.error().message);
     error.write_error = encoded.error();
     return std::unexpected(std::move(error));
+  }
+  if (expected_encoded_byte_count.has_value() &&
+      encoded->size() != *expected_encoded_byte_count) {
+    return std::unexpected(make_error(
+        PublishErrorCode::byte_count_mismatch,
+        "The final encoded byte count differs from the selected auto trial."));
   }
 
   JpegImage expected = std::move(metadata->image);
