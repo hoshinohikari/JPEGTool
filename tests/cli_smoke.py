@@ -39,6 +39,26 @@ def make_fixture(cjpeg, directory, width=32, height=32,
     return jpeg
 
 
+def make_saturated_edge_fixture(cjpeg, directory, width=192, height=128):
+    ppm = directory / "saturated-edge.ppm"
+    jpeg = directory / "saturated-edge.jpg"
+    pixels = bytearray()
+    for y in range(height):
+        for x in range(width):
+            pixels.extend((255, 18, 30) if x < width // 2 else (20, 32, 255))
+    ppm.write_bytes(f"P6\n{width} {height}\n255\n".encode("ascii") + pixels)
+    generated = subprocess.run(
+        [str(cjpeg), "-quality", "100", "-sample", "1x1,1x1,1x1",
+         "-outfile", str(jpeg), str(ppm)],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert generated.returncode == 0, generated.stderr
+    return jpeg
+
+
 def add_exif_orientation(source, target, orientation):
     tiff = (
         b"II*\x00\x08\x00\x00\x00"
@@ -411,11 +431,27 @@ def main():
         assert auto_report["chroma_candidate_pairs"] > 0, auto_report
         assert 1 <= auto_report["chroma_trial_encodes"] <= 8, auto_report
         assert auto_report["final_encodes"] == 1, auto_report
-        assert auto_report["chroma_sample_error_increment_limit"] == 1.0, \
+        assert auto_report["chroma_rmse_slack"] == 0.25, auto_report
+        assert auto_report["chroma_block_max_slack"] == 2.0, auto_report
+        assert auto_report["chroma_sample_error_increment_limit"] == 3.0, \
             auto_report
         assert auto_report["chroma_sample_error_increment_calibration_ticket"] \
             == 17, auto_report
         assert auto_path.is_file()
+
+        saturated_edge = make_saturated_edge_fixture(cjpeg, root)
+        saturated_auto_path = root / "saturated edge auto output.jpg"
+        saturated_auto = run(binary, saturated_edge, "--subsampling", "420",
+                             "-o", saturated_auto_path, "--json")
+        assert saturated_auto.returncode == 0, saturated_auto.stderr
+        saturated_report = json.loads(saturated_auto.stdout)
+        assert saturated_report["chroma_rmse_slack"] == 0.25
+        assert saturated_report["chroma_block_max_slack"] == 2.0
+        assert saturated_report["chroma_sample_error_increment_limit"] == 3.0
+        assert saturated_report["chroma_candidate_pairs"] > 8, saturated_report
+        assert saturated_report["chroma_trial_encodes"] == 8, saturated_report
+        assert saturated_report["chroma_q100_bytes"] > \
+            saturated_report["output_bytes"], saturated_report
 
         auto_repeat = run(binary, odd_444, "--subsampling", "420", "--filter",
                           "box", "-o", auto_repeat_path, "--json")
@@ -455,8 +491,10 @@ def main():
             (auto_report, q100_report)
         assert auto_report["chroma_q100_bytes"] == q100_report["output_bytes"], \
             (auto_report, q100_report)
-        assert auto_report["chroma_minimum_measured_bytes"] == \
+        assert auto_report["chroma_minimum_measured_bytes"] < \
             q100_report["output_bytes"], (auto_report, q100_report)
+        assert auto_report["output_bytes"] == \
+            auto_report["chroma_minimum_measured_bytes"], auto_report
 
         experiment_source_before = odd_444.read_bytes()
         experiment_files_before = set(path.name for path in root.iterdir())
