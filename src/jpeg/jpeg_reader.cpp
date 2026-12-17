@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "jpegtool/jpeg_reader.hpp"
+#include "jpegtool/memory_budget.hpp"
 
 namespace jpegtool {
 namespace {
@@ -578,14 +579,20 @@ RawJpegImage* read_jpeg_with_libjpeg(const unsigned char* input,
     return finish_with_error(context, RawStatus::resource_limit,
                              "The JPEG marker count estimate overflows.");
   }
-  std::uint64_t estimated_memory = input_size;
-  if (!checked_add(estimated_memory, marker_data_bytes) ||
-      !checked_add(estimated_memory, marker_data_bytes) ||
-      !checked_add(estimated_memory, marker_nodes_bytes) ||
-      !checked_add(estimated_memory, kFixedMemoryAllowance)) {
+  const std::array<MemoryAllocationEstimate, 5> marker_allocations{{
+      {.name = "compressed input", .bytes = input_size},
+      {.name = "libjpeg marker payloads", .bytes = marker_data_bytes},
+      {.name = "retained marker payloads", .bytes = marker_data_bytes},
+      {.name = "marker nodes", .bytes = marker_nodes_bytes},
+      {.name = "fixed reader allowance", .bytes = kFixedMemoryAllowance},
+  }};
+  const auto marker_estimate =
+      estimate_memory_stage(MemoryStage::reader, marker_allocations);
+  if (!marker_estimate) {
     return finish_with_error(context, RawStatus::resource_limit,
                              "The JPEG marker memory estimate overflows.");
   }
+  std::uint64_t estimated_memory = marker_estimate->estimated_memory_bytes;
   raw->estimated_memory_bytes = estimated_memory;
   if (estimated_memory > static_cast<std::uint64_t>(LONG_MAX)) {
     return finish_with_error(
@@ -646,16 +653,22 @@ RawJpegImage* read_jpeg_with_libjpeg(const unsigned char* input,
     }
   }
 
-  estimated_memory = input_size;
-  if (!checked_add(estimated_memory, marker_data_bytes) ||
-      !checked_add(estimated_memory, marker_data_bytes) ||
-      !checked_add(estimated_memory, marker_nodes_bytes) ||
-      !checked_add(estimated_memory, coefficient_bytes) ||
-      !checked_add(estimated_memory, coefficient_bytes) ||
-      !checked_add(estimated_memory, kFixedMemoryAllowance)) {
+  const std::array<MemoryAllocationEstimate, 7> reader_allocations{{
+      {.name = "compressed input", .bytes = input_size},
+      {.name = "libjpeg marker payloads", .bytes = marker_data_bytes},
+      {.name = "retained marker payloads", .bytes = marker_data_bytes},
+      {.name = "marker nodes", .bytes = marker_nodes_bytes},
+      {.name = "libjpeg coefficient arrays", .bytes = coefficient_bytes},
+      {.name = "returned coefficient copy", .bytes = coefficient_bytes},
+      {.name = "fixed reader allowance", .bytes = kFixedMemoryAllowance},
+  }};
+  const auto reader_estimate =
+      estimate_memory_stage(MemoryStage::reader, reader_allocations);
+  if (!reader_estimate) {
     return finish_with_error(context, RawStatus::resource_limit,
                              "The JPEG memory estimate overflows.");
   }
+  estimated_memory = reader_estimate->estimated_memory_bytes;
   raw->estimated_memory_bytes = estimated_memory;
   if (estimated_memory > static_cast<std::uint64_t>(LONG_MAX)) {
     return finish_with_error(

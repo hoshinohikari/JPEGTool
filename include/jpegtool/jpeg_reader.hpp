@@ -76,8 +76,8 @@ struct JpegImage {
 };
 
 struct JpegReadOptions {
-  // Optional peak-memory budget for the compressed bytes, marker capture,
-  // libjpeg coefficient arrays, and the returned coefficient copy.
+  // Optional peak-memory budget for the compressed bytes, captured markers,
+  // coefficient arrays, and the retained coefficient copy.
   std::optional<std::uint64_t> memory_limit_bytes;
 };
 
@@ -87,7 +87,8 @@ struct JpegReadError {
   // Captured libjpeg warnings. A warning also makes the read fail because
   // libjpeg may otherwise recover truncated or damaged input.
   std::vector<std::string> warnings;
-  // Conservative peak estimate, including the caller's compressed buffer.
+  // Conservative reader-stage peak estimate, including the caller's
+  // compressed buffer and the largest concurrent marker/coefficient copies.
   std::uint64_t estimated_memory_bytes{};
   std::optional<std::uint64_t> memory_limit_bytes;
 };
