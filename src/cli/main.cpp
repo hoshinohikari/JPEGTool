@@ -1409,7 +1409,7 @@ read_published_jpeg_bytes(
   if (!command_line.optimize && !direction_requested &&
       !command_line.subsampling_used &&
       !(command_line.batch_redundant_subsampling_skipped &&
-        command_line.encoding_used)) {
+        (command_line.encoding_used || command_line.analyze_quality))) {
     return failure(ExitCode::invalid_arguments, "process",
                    "Processing requires --optimize or a direction operation.");
   }
@@ -3332,7 +3332,7 @@ class ScopedCoutCapture {
             info_json.find("\"sampling\":\"420\"") != std::string::npos) {
           if (command_line.optimize || command_line.auto_orient ||
               !command_line.operations.empty() ||
-              command_line.encoding_used) {
+              command_line.encoding_used || command_line.analyze_quality) {
             single.subsampling_used = false;
             single.subsampling.clear();
             single.chroma_filter_used = false;

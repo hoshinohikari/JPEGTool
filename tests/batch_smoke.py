@@ -110,13 +110,16 @@ def main():
         prior_output = samples / "album" / "JPEGTool_Output"
         prior_output.mkdir()
         shutil.copyfile(first, prior_output / "previous.jpg")
+        directory_link_created = False
         try:
             link_target = root / "link target"
             link_target.mkdir()
             shutil.copyfile(sample, link_target / "only-through-link.jpg")
             (samples / "album-link").symlink_to(link_target, target_is_directory=True)
+            directory_link_created = True
         except OSError:
-            pass
+            print("Skipping directory-link check because link creation is unavailable.",
+                  file=sys.stderr)
         (samples / "ignore.txt").write_text("not a JPEG", encoding="utf-8")
         originals = [copied_first, copied_second, nested_image]
         before = [digest(path) for path in originals]
@@ -207,6 +210,9 @@ def main():
         report = json.loads(recursive.stdout)
         assert (report["total"], report["succeeded"]) == (3, 3)
         assert (samples / "JPEGTool_Output" / "album" / "nested.jpe").is_file()
+        if directory_link_created:
+            assert not (samples / "JPEGTool_Output" / "album-link" /
+                        "only-through-link.jpg").exists()
         assert before == [digest(path) for path in originals]
         custom_output = root / "custom recursive output"
         custom_recursive = run(binary, "batch", samples, "--recursive",
@@ -332,6 +338,12 @@ def main():
                        "--optimize", "--json")
         assert combined.returncode == 0, combined.stderr
         assert json.loads(combined.stdout)["succeeded"] == 1
+        analyzed = run(binary, "batch", converted, "--subsampling", "420",
+                       "--analyze-quality", "--overwrite", "--json")
+        assert analyzed.returncode == 0, analyzed.stderr
+        analyzed_item = json.loads(analyzed.stdout)["items"][0]
+        assert analyzed_item["status"] == "succeeded"
+        assert analyzed_item["report"]["quality_analysis"] is not None
         encoding = run(binary, "batch", converted, "--subsampling", "420",
                        "--encoding", "progressive", "--overwrite", "--json")
         assert encoding.returncode == 0, encoding.stderr
