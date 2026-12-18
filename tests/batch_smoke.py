@@ -330,6 +330,22 @@ def main():
                                "--output", converted, "--chroma-quality", "100",
                                "--json")
         assert converted_result.returncode == 0, converted_result.stderr
+        batch_420_output = root / "batch 420"
+        batch_420_result = run(
+            binary, "batch", copied_first, "--subsampling", "420",
+            "--chroma-quality", "100", "--output-dir", batch_420_output,
+            "--json",
+        )
+        assert batch_420_result.returncode == 0, batch_420_result.stderr
+        assert json.loads(batch_420_result.stdout)["succeeded"] == 1
+        downsample_comparison = run(
+            binary, converted, "--compare",
+            batch_420_output / copied_first.name, "--json",
+        )
+        assert downsample_comparison.returncode == 0, downsample_comparison.stderr
+        assert all(component["differing_coefficient_count"] == 0
+                   for component in
+                   json.loads(downsample_comparison.stdout)["components"])
         already_420 = run(binary, "batch", converted, "--subsampling", "420",
                           "--json")
         assert already_420.returncode == 0, already_420.stderr
