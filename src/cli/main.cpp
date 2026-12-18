@@ -101,6 +101,7 @@ struct CommandLine {
   bool filter_experiment{};
   bool batch{};
   bool recursive{};
+  bool batch_redundant_subsampling_skipped{};
   std::optional<std::string> batch_output_directory;
 };
 
@@ -1406,7 +1407,9 @@ read_published_jpeg_bytes(
   }
 
   if (!command_line.optimize && !direction_requested &&
-      !command_line.subsampling_used) {
+      !command_line.subsampling_used &&
+      !(command_line.batch_redundant_subsampling_skipped &&
+        command_line.encoding_used)) {
     return failure(ExitCode::invalid_arguments, "process",
                    "Processing requires --optimize or a direction operation.");
   }
@@ -2944,6 +2947,19 @@ using FileIdentity = std::pair<std::uint64_t, std::uint64_t>;
          extension == ".jpe" || extension == ".jfif";
 }
 
+[[nodiscard]] bool is_default_batch_output_directory(
+    const std::filesystem::path& path) {
+  std::string name = path.filename().string();
+  constexpr std::string_view output_directory = "JPEGTool_Output";
+  if (name.size() != output_directory.size()) {
+    return false;
+  }
+  return std::equal(name.begin(), name.end(), output_directory.begin(),
+                    [](unsigned char left, unsigned char right) {
+                      return std::tolower(left) == std::tolower(right);
+                    });
+}
+
 [[nodiscard]] bool is_directory_link(
     const std::filesystem::directory_entry& entry) {
   std::error_code error;
@@ -3011,6 +3027,7 @@ struct BatchPlan {
         const bool directory = entry.is_directory(type_error) && !type_error;
         if (directory) {
           return !is_directory_link(entry) &&
+                 !is_default_batch_output_directory(entry.path()) &&
                  (!output_is_nested ||
                   !is_within_directory(entry.path(), output_root));
         }
@@ -3068,10 +3085,13 @@ struct BatchPlan {
     }
 
     error.clear();
-    const auto root = path.parent_path().empty()
-                          ? std::filesystem::current_path()
-                          : path.parent_path();
-    add_input(path, root);
+    const auto absolute_path = std::filesystem::absolute(path, error);
+    if (error) {
+      plan.initialization_error =
+          "Unable to resolve input path " + input_argument + ".";
+      return plan;
+    }
+    add_input(absolute_path, absolute_path.parent_path());
   }
 
   for (BatchWorkItem& item : plan.items) {
@@ -3202,6 +3222,31 @@ class ScopedCoutCapture {
   std::streambuf* previous_;
 };
 
+[[nodiscard]] int run_single_json(
+    CommandLine& command_line,
+    const std::optional<std::uint64_t>& memory_limit_bytes,
+    const std::shared_ptr<spdlog::logger>& logger, std::string& report) {
+  ScopedCoutCapture capture;
+  int result = 0;
+  try {
+    result = command_line.info
+                 ? run_info(command_line, memory_limit_bytes, logger)
+                 : run_process(command_line, memory_limit_bytes, logger);
+  } catch (const std::bad_alloc&) {
+    result = emit_failure(
+        failure(ExitCode::file_or_resource, "process",
+                "Not enough memory to process the JPEG."),
+        command_line.json, logger);
+  } catch (const std::exception& error) {
+    result = emit_failure(
+        failure(ExitCode::file_or_resource, "process",
+                "JPEGTool failed: " + std::string(error.what())),
+        command_line.json, logger);
+  }
+  report = capture.contents();
+  return result;
+}
+
 [[nodiscard]] int run_batch(
     const CommandLine& command_line, BatchPlan plan,
     const std::optional<std::uint64_t>& memory_limit_bytes,
@@ -3213,11 +3258,19 @@ class ScopedCoutCapture {
         command_line.json, logger);
   }
   for (const BatchWorkItem& item : plan.items) {
+    std::error_code error;
+    const bool output_exists =
+        !command_line.info && std::filesystem::exists(item.output, error);
+    if (error) {
+      return emit_failure(
+          failure(ExitCode::file_or_resource, "batch",
+                  "Unable to inspect a batch output path."),
+          command_line.json, logger);
+    }
     if (command_line.info || item.status == "failed" ||
-        (std::filesystem::exists(item.output) && !command_line.overwrite)) {
+        (output_exists && !command_line.overwrite)) {
       continue;
     }
-    std::error_code error;
     std::filesystem::create_directories(item.output.parent_path(), error);
     if (error) {
       return emit_failure(
@@ -3239,14 +3292,20 @@ class ScopedCoutCapture {
     BatchItemReport item;
     item.input = path_to_utf8(work.input);
     item.output = command_line.info ? std::string{} : path_to_utf8(work.output);
+    std::error_code target_error;
+    const bool output_exists =
+        !command_line.info &&
+        std::filesystem::exists(work.output, target_error);
 
     if (work.status == "failed") {
       item.status = "failed";
       item.detail = work.detail;
       item.exit_code = static_cast<int>(ExitCode::file_or_resource);
-    } else if (!command_line.info &&
-               std::filesystem::exists(work.output) &&
-               !command_line.overwrite) {
+    } else if (target_error) {
+      item.status = "failed";
+      item.detail = "Unable to inspect the output path.";
+      item.exit_code = static_cast<int>(ExitCode::file_or_resource);
+    } else if (output_exists && !command_line.overwrite) {
       item.status = "skipped";
       item.detail = "Output already exists.";
     } else {
@@ -3265,19 +3324,21 @@ class ScopedCoutCapture {
       single.json = true;
       if (command_line.subsampling_used && !command_line.info) {
         single.info = true;
-        ScopedCoutCapture capture;
-        const int info_status = run_info(single, memory_limit_bytes, logger);
-        const auto info_json = capture.contents();
+        std::string info_json;
+        const int info_status = run_single_json(
+            single, memory_limit_bytes, logger, info_json);
         single.info = false;
         if (info_status == static_cast<int>(ExitCode::success) &&
             info_json.find("\"sampling\":\"420\"") != std::string::npos) {
           if (command_line.optimize || command_line.auto_orient ||
-              !command_line.operations.empty()) {
+              !command_line.operations.empty() ||
+              command_line.encoding_used) {
             single.subsampling_used = false;
             single.subsampling.clear();
             single.chroma_filter_used = false;
             single.chroma_quality_used = false;
             single.fixed_chroma_quality.reset();
+            single.batch_redundant_subsampling_skipped = true;
           } else {
             item.status = "skipped";
             item.detail = "Input is already 4:2:0.";
@@ -3294,11 +3355,9 @@ class ScopedCoutCapture {
         item.status = "pending";
       }
       if (item.status == "pending") {
-        ScopedCoutCapture capture;
         const int process_status =
-            command_line.info ? run_info(single, memory_limit_bytes, logger)
-                              : run_process(single, memory_limit_bytes, logger);
-        item.report_json = capture.contents();
+            run_single_json(single, memory_limit_bytes, logger,
+                            item.report_json);
         item.exit_code = process_status;
         if (process_status == static_cast<int>(ExitCode::success)) {
           item.status = "succeeded";
@@ -3367,9 +3426,11 @@ class ScopedCoutCapture {
             << "  Total: " << report.total << '\n'
             << "  Succeeded: " << report.succeeded << '\n'
             << "  Skipped: " << report.skipped << '\n'
-            << "  Failed: " << report.failed << '\n'
-            << "  Input size: " << report.input_bytes << " bytes\n"
-            << "  Output size: " << report.output_bytes << " bytes\n";
+            << "  Failed: " << report.failed << '\n';
+  if (!command_line.info) {
+    std::cout << "  Input size: " << report.input_bytes << " bytes\n"
+              << "  Output size: " << report.output_bytes << " bytes\n";
+  }
   if (report.saved_bytes.has_value()) {
     std::cout << "  Saved: " << *report.saved_bytes << " bytes";
     if (report.saved_percent.has_value()) {
@@ -3536,6 +3597,13 @@ class ScopedCoutCapture {
   try {
     program.parse_args(parsed_arguments);
   } catch (const std::exception& error) {
+    if (command_line.batch &&
+        std::find(parsed_arguments.begin(), parsed_arguments.end(), "--json") !=
+            parsed_arguments.end()) {
+      return emit_failure(
+          failure(ExitCode::invalid_arguments, "arguments", error.what()),
+          true, nullptr);
+    }
     std::cerr << "error: " << error.what() << "\n\n" << program;
     return static_cast<int>(ExitCode::invalid_arguments);
   }
@@ -3622,6 +3690,12 @@ class ScopedCoutCapture {
   }
   if (program.is_used("--memory-limit")) {
     if (*command_line.memory_limit_mib == 0) {
+      if (command_line.batch) {
+        return emit_failure(
+            failure(ExitCode::invalid_arguments, "arguments",
+                    "--memory-limit must be a positive integer MiB value."),
+            command_line.json, nullptr);
+      }
       std::cerr << "error: --memory-limit must be a positive integer MiB value.\n";
       return static_cast<int>(ExitCode::invalid_arguments);
     }
@@ -3630,6 +3704,12 @@ class ScopedCoutCapture {
   }
 
   if (command_line.verify_used && command_line.no_verify_used) {
+    if (command_line.batch) {
+      return emit_failure(
+          failure(ExitCode::invalid_arguments, "arguments",
+                  "--verify and --no-verify cannot be combined."),
+          command_line.json, nullptr);
+    }
     std::cerr << "error: --verify and --no-verify cannot be combined.\n";
     return static_cast<int>(ExitCode::invalid_arguments);
   }
@@ -3641,6 +3721,12 @@ class ScopedCoutCapture {
     return emit_failure(
         failure(ExitCode::invalid_arguments, "batch",
                 "Batch mode does not accept --output, --compare, or --filter-experiment."),
+        command_line.json, nullptr);
+  }
+  if (command_line.batch && command_line.batch_inputs.empty()) {
+    return emit_failure(
+        failure(ExitCode::invalid_arguments, "batch",
+                "Batch mode requires at least one input path."),
         command_line.json, nullptr);
   }
   if (const auto invalid = validate_mode(command_line); invalid.has_value()) {

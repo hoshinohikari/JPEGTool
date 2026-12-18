@@ -7,13 +7,14 @@ import sys
 import tempfile
 
 
-def run(binary, *arguments):
+def run(binary, *arguments, cwd=None):
     return subprocess.run(
         [str(binary), *map(str, arguments)],
         capture_output=True,
         text=True,
         encoding="utf-8",
         check=False,
+        cwd=cwd,
     )
 
 
@@ -21,10 +22,10 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).digest()
 
 
-def make_fixture(cjpeg, directory):
-    ppm = directory / "source.ppm"
-    jpeg = directory / "source.jpg"
-    width = height = 32
+def make_fixture(cjpeg, directory, name="source", size=32):
+    ppm = directory / f"{name}.ppm"
+    jpeg = directory / f"{name}.jpg"
+    width = height = size
     pixels = bytearray()
     for y in range(height):
         for x in range(width):
@@ -42,6 +43,38 @@ def make_fixture(cjpeg, directory):
     return jpeg
 
 
+def add_exif_orientation(source, target, orientation):
+    tiff = (
+        b"II*\x00\x08\x00\x00\x00"
+        + b"\x01\x00"
+        + b"\x12\x01\x03\x00\x01\x00\x00\x00"
+        + bytes((orientation, 0, 0, 0))
+        + b"\x00\x00\x00\x00"
+    )
+    payload = b"Exif\x00\x00" + tiff
+    segment = b"\xff\xe1" + (len(payload) + 2).to_bytes(2, "big") + payload
+    data = source.read_bytes()
+    assert data[:2] == b"\xff\xd8"
+    target.write_bytes(data[:2] + segment + data[2:])
+
+
+def make_grayscale_fixture(cjpeg, directory):
+    ppm = directory / "grayscale.ppm"
+    jpeg = directory / "grayscale.jpg"
+    width = height = 32
+    pixels = bytes((x * 7 + y * 11) % 256
+                   for y in range(height) for x in range(width))
+    ppm.write_bytes(f"P5\n{width} {height}\n255\n".encode() + pixels)
+    generated = subprocess.run(
+        [str(cjpeg), "-grayscale", "-quality", "90", "-outfile", str(jpeg),
+         str(ppm)],
+        capture_output=True,
+        check=False,
+    )
+    assert generated.returncode == 0, generated.stderr
+    return jpeg
+
+
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: batch_smoke.py JPEGTOOL_EXECUTABLE CJPEG_EXECUTABLE")
@@ -51,6 +84,12 @@ def main():
     assert help_result.returncode == 0, help_result.stderr
     assert "--recursive" in help_result.stdout
     assert "--output-dir" in help_result.stdout
+    missing_inputs = run(binary, "batch", "--json")
+    assert missing_inputs.returncode == 2
+    assert "input path" in json.loads(missing_inputs.stdout)["message"]
+    malformed_option = run(binary, "batch", "--unknown", "--json")
+    assert malformed_option.returncode == 2
+    assert json.loads(malformed_option.stdout)["status"] == "error"
 
     with tempfile.TemporaryDirectory(prefix="jpegtool batch ") as temporary:
         root = pathlib.Path(temporary)
@@ -68,8 +107,14 @@ def main():
         shutil.copyfile(second, copied_second)
         nested_image = samples / "album" / "nested.jpe"
         shutil.copyfile(first, nested_image)
+        prior_output = samples / "album" / "JPEGTool_Output"
+        prior_output.mkdir()
+        shutil.copyfile(first, prior_output / "previous.jpg")
         try:
-            (samples / "album-link").symlink_to(nested, target_is_directory=True)
+            link_target = root / "link target"
+            link_target.mkdir()
+            shutil.copyfile(sample, link_target / "only-through-link.jpg")
+            (samples / "album-link").symlink_to(link_target, target_is_directory=True)
         except OSError:
             pass
         (samples / "ignore.txt").write_text("not a JPEG", encoding="utf-8")
@@ -80,6 +125,16 @@ def main():
         assert shallow.returncode == 0, (shallow.stdout, shallow.stderr)
         report = json.loads(shallow.stdout)
         assert (report["total"], report["succeeded"], report["failed"]) == (2, 2, 0)
+        expected_input_bytes = sum(path.stat().st_size for path in originals[:2])
+        expected_output_files = [
+            samples / "JPEGTool_Output" / copied_first.name,
+            samples / "JPEGTool_Output" / copied_second.name,
+        ]
+        expected_output_bytes = sum(path.stat().st_size
+                                    for path in expected_output_files)
+        assert report["input_bytes"] == expected_input_bytes
+        assert report["output_bytes"] == expected_output_bytes
+        assert report["saved_bytes"] == expected_input_bytes - expected_output_bytes
         assert not (samples / "JPEGTool_Output" / "album" / "nested.jpe").exists()
         assert (samples / "JPEGTool_Output" / copied_first.name).is_file()
         assert before == [digest(path) for path in originals]
@@ -98,12 +153,67 @@ def main():
         assert all(component["differing_coefficient_count"] == 0
                    for component in compare_report["components"])
 
+        direct_rotation = root / "direct rotation.jpg"
+        direct_rotation_result = run(
+            binary, copied_first, "--rotate", "180", "--output",
+            direct_rotation, "--json",
+        )
+        assert direct_rotation_result.returncode == 0, direct_rotation_result.stderr
+        direction_output = root / "direction output"
+        batch_rotation = run(
+            binary, "batch", copied_first, "--rotate", "180",
+            "--output-dir", direction_output, "--json",
+        )
+        assert batch_rotation.returncode == 0, batch_rotation.stderr
+        rotated_file = direction_output / copied_first.name
+        assert json.loads(batch_rotation.stdout)["items"][0]["report"][
+            "verification"] == "verified"
+        rotated_comparison = run(
+            binary, direct_rotation, "--compare", rotated_file, "--json",
+        )
+        assert rotated_comparison.returncode == 0, rotated_comparison.stderr
+        assert all(component["differing_coefficient_count"] == 0
+                   for component in json.loads(rotated_comparison.stdout)["components"])
+
+        oriented_source = root / "oriented source.jpg"
+        add_exif_orientation(copied_first, oriented_source, 6)
+        direct_oriented = root / "direct oriented.jpg"
+        direct_orientation_result = run(
+            binary, oriented_source, "--auto-orient", "--output",
+            direct_oriented, "--json",
+        )
+        assert direct_orientation_result.returncode == 0
+        batch_oriented_dir = root / "batch oriented"
+        batch_orientation_result = run(
+            binary, "batch", oriented_source, "--auto-orient",
+            "--output-dir", batch_oriented_dir, "--json",
+        )
+        assert batch_orientation_result.returncode == 0
+        batch_oriented = batch_oriented_dir / oriented_source.name
+        oriented_compare = run(
+            binary, direct_oriented, "--compare", batch_oriented, "--json",
+        )
+        assert oriented_compare.returncode == 0
+        assert all(component["differing_coefficient_count"] == 0
+                   for component in json.loads(oriented_compare.stdout)["components"])
+        orientation_info = run(binary, batch_oriented, "--info", "--json")
+        orientation_report = json.loads(orientation_info.stdout)
+        assert orientation_report["orientation"] == 1
+        assert orientation_report["orientation_present"] is True
+
         recursive = run(binary, "batch", samples, "--recursive", "--optimize",
                         "--overwrite", "--json")
         assert recursive.returncode == 0, (recursive.stdout, recursive.stderr)
         report = json.loads(recursive.stdout)
         assert (report["total"], report["succeeded"]) == (3, 3)
         assert (samples / "JPEGTool_Output" / "album" / "nested.jpe").is_file()
+        assert before == [digest(path) for path in originals]
+        custom_output = root / "custom recursive output"
+        custom_recursive = run(binary, "batch", samples, "--recursive",
+                               "--output-dir", custom_output, "--optimize",
+                               "--json")
+        assert custom_recursive.returncode == 0, custom_recursive.stderr
+        assert (custom_output / "album" / "nested.jpe").is_file()
         empty = root / "empty"
         empty.mkdir()
         empty_result = run(binary, "batch", empty, "--optimize", "--json")
@@ -119,19 +229,25 @@ def main():
 
         invalid = samples / "broken.jpg"
         invalid.write_bytes(b"not a JPEG")
+        grayscale = make_grayscale_fixture(cjpeg, root)
+        missing = samples / "missing.jpg"
         after_failure = samples / "after.jpg"
         shutil.copyfile(first, after_failure)
-        failed = run(binary, "batch", invalid, after_failure, "--optimize", "--json")
+        failed = run(binary, "batch", invalid, grayscale, missing, after_failure,
+                     "--optimize", "--json")
         assert failed.returncode == 1, (
             failed.returncode, failed.stdout, failed.stderr)
         failed_report = json.loads(failed.stdout)
-        assert (failed_report["failed"], failed_report["succeeded"]) == (1, 1)
+        assert (failed_report["failed"], failed_report["succeeded"]) == (3, 1)
         assert any(item["exit_code"] == 3 for item in failed_report["items"])
         assert (samples / "JPEGTool_Output" / after_failure.name).is_file()
 
         info = run(binary, "batch", copied_first, "--info", "--json")
         assert info.returncode == 0, info.stderr
         assert json.loads(info.stdout)["items"][0]["status"] == "succeeded"
+        info_text = run(binary, "batch", copied_first, "--info")
+        assert info_text.returncode == 0, info_text.stderr
+        assert "Input size:" not in info_text.stdout
         info_directory = root / "info only"
         info_directory.mkdir()
         shutil.copyfile(sample, info_directory / "only.jpg")
@@ -147,6 +263,62 @@ def main():
         assert "Batch summary" in text_result.stdout
         assert "[1/1] succeeded" in text_result.stderr
 
+        loose_image = root / "loose.jpg"
+        mixed_directory = root / "mixed input"
+        mixed_directory.mkdir()
+        shutil.copyfile(sample, loose_image)
+        shutil.copyfile(sample, mixed_directory / "inside.jpg")
+        mixed = run(binary, "batch", mixed_directory, loose_image,
+                    "--optimize", "--json")
+        assert mixed.returncode == 0, mixed.stderr
+        assert json.loads(mixed.stdout)["succeeded"] == 2
+
+        unusual_extension = root / "JPEG data.bin"
+        shutil.copyfile(sample, unusual_extension)
+        explicit_unusual = run(binary, "batch", unusual_extension,
+                               "--optimize", "--json")
+        assert explicit_unusual.returncode == 0, explicit_unusual.stderr
+        assert json.loads(explicit_unusual.stdout)["succeeded"] == 1
+
+        occupied_output = root / "output is a file"
+        occupied_output.write_text("occupied", encoding="utf-8")
+        unavailable_output = run(
+            binary, "batch", copied_first, "--output-dir",
+            occupied_output, "--optimize", "--json",
+        )
+        assert unavailable_output.returncode == 5
+        assert json.loads(unavailable_output.stdout)["status"] == "error"
+
+        log_conflict_input = samples / "log conflict.jpg"
+        shutil.copyfile(sample, log_conflict_input)
+        planned_log_path = samples / "JPEGTool_Output" / log_conflict_input.name
+        log_output_conflict = run(
+            binary, "batch", log_conflict_input, "--optimize", "--json",
+            "--log-file", planned_log_path,
+        )
+        assert log_output_conflict.returncode == 5
+        assert not planned_log_path.exists()
+
+        large_sample = make_fixture(cjpeg, root, "large", size=2048)
+        large_input = root / "large input.jpg"
+        small_input = root / "small input.jpg"
+        shutil.copyfile(large_sample, large_input)
+        shutil.copyfile(sample, small_input)
+        limited = run(binary, "batch", large_input, small_input, "--optimize",
+                      "--memory-limit", "2", "--json")
+        assert limited.returncode == 1, limited.stderr
+        limited_report = json.loads(limited.stdout)
+        assert (limited_report["failed"], limited_report["succeeded"]) == (1, 1), limited_report
+
+        relative_directory = root / "relative input"
+        relative_directory.mkdir()
+        relative_image = relative_directory / "bare.jpg"
+        shutil.copyfile(sample, relative_image)
+        relative_result = run(binary, "batch", relative_image.name, "--optimize",
+                              "--json", cwd=relative_directory)
+        assert relative_result.returncode == 0, relative_result.stderr
+        assert (relative_directory / "JPEGTool_Output" / relative_image.name).is_file()
+
         converted = samples / "already-420.jpg"
         converted_result = run(binary, copied_first, "--subsampling", "420",
                                "--output", converted, "--chroma-quality", "100",
@@ -160,6 +332,16 @@ def main():
                        "--optimize", "--json")
         assert combined.returncode == 0, combined.stderr
         assert json.loads(combined.stdout)["succeeded"] == 1
+        encoding = run(binary, "batch", converted, "--subsampling", "420",
+                       "--encoding", "progressive", "--overwrite", "--json")
+        assert encoding.returncode == 0, encoding.stderr
+        assert json.loads(encoding.stdout)["succeeded"] == 1
+        encoded_info = run(binary, samples / "JPEGTool_Output" / "already-420.jpg",
+                           "--info", "--json")
+        assert json.loads(encoded_info.stdout)["encoding"] == "progressive"
+        encoding_only = run(binary, "batch", converted, "--encoding",
+                            "progressive", "--json")
+        assert encoding_only.returncode == 2
 
         hash_before_log_conflict = digest(copied_first)
         log_conflict = run(binary, "batch", copied_first, "--optimize",
@@ -188,12 +370,21 @@ def main():
         assert conflict.returncode == 1
         conflict_report = json.loads(conflict.stdout)
         assert conflict_report["failed"] == 2
+        assert conflict_report["saved_percent"] is None
         assert not (output / "same.jpg").exists()
 
         invalid_output = run(binary, "batch", copied_first, "--optimize",
                              "--output", root / "single-output.jpg", "--json")
         assert invalid_output.returncode == 2
         assert json.loads(invalid_output.stdout)["status"] == "error"
+        invalid_memory = run(binary, "batch", copied_first, "--optimize",
+                             "--memory-limit", "0", "--json")
+        assert invalid_memory.returncode == 2
+        assert json.loads(invalid_memory.stdout)["status"] == "error"
+        invalid_verify = run(binary, "batch", copied_first, "--optimize",
+                             "--verify", "--no-verify", "--json")
+        assert invalid_verify.returncode == 2
+        assert json.loads(invalid_verify.stdout)["status"] == "error"
 
         hardlink_output = root / "hardlink outputs"
         hardlink_output.mkdir()
