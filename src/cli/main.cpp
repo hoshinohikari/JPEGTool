@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -35,6 +36,8 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <span>
 #include <string>
 #include <string_view>
@@ -64,6 +67,7 @@ using CliResult = std::expected<T, CliFailure>;
 
 struct CommandLine {
   std::string input;
+  std::vector<std::string> batch_inputs;
   std::optional<std::string> compare_path;
   std::optional<std::string> output_path;
   std::optional<std::string> log_file;
@@ -95,6 +99,36 @@ struct CommandLine {
   bool chroma_quality_used{};
   bool analyze_quality{};
   bool filter_experiment{};
+  bool batch{};
+  bool recursive{};
+  std::optional<std::string> batch_output_directory;
+};
+
+struct BatchItemReport {
+  std::string input;
+  std::string output;
+  std::string status;
+  std::string detail;
+  std::string report_json;
+  std::uint64_t input_bytes{};
+  std::uint64_t output_bytes{};
+  double elapsed_ms{};
+  int exit_code{};
+};
+
+struct BatchReport {
+  std::string mode{"batch"};
+  std::string status{"success"};
+  std::size_t total{};
+  std::size_t succeeded{};
+  std::size_t skipped{};
+  std::size_t failed{};
+  std::uint64_t input_bytes{};
+  std::uint64_t output_bytes{};
+  std::optional<std::int64_t> saved_bytes;
+  std::optional<double> saved_percent;
+  double elapsed_ms{};
+  std::vector<BatchItemReport> items;
 };
 
 class ScopedStageTimer {
@@ -2767,8 +2801,594 @@ read_published_jpeg_bytes(
              : static_cast<int>(ExitCode::encoding_or_verification);
 }
 
+[[nodiscard]] std::string json_escape(std::string_view value) {
+  std::string escaped;
+  for (const unsigned char character : value) {
+    switch (character) {
+      case '"': escaped += "\\\""; break;
+      case '\\': escaped += "\\\\"; break;
+      case '\b': escaped += "\\b"; break;
+      case '\f': escaped += "\\f"; break;
+      case '\n': escaped += "\\n"; break;
+      case '\r': escaped += "\\r"; break;
+      case '\t': escaped += "\\t"; break;
+      default:
+        if (character < 0x20) {
+          constexpr char digits[] = "0123456789abcdef";
+          escaped += "\\u00";
+          escaped += digits[character >> 4];
+          escaped += digits[character & 0x0f];
+        } else {
+          escaped += static_cast<char>(character);
+        }
+    }
+  }
+  return escaped;
+}
+
+[[nodiscard]] std::string json_message(std::string_view json) {
+  constexpr std::string_view marker = "\"message\":\"";
+  const auto start = json.find(marker);
+  if (start == std::string_view::npos) {
+    return std::string(json);
+  }
+  std::string message;
+  bool escaped = false;
+  for (char value : json.substr(start + marker.size())) {
+    if (escaped) {
+      switch (value) {
+        case 'n': message.push_back('\n'); break;
+        case 'r': message.push_back('\r'); break;
+        case 't': message.push_back('\t'); break;
+        default: message.push_back(value); break;
+      }
+      escaped = false;
+    } else if (value == '\\') {
+      escaped = true;
+    } else if (value == '"') {
+      break;
+    } else {
+      message.push_back(value);
+    }
+  }
+  return message;
+}
+
+[[nodiscard]] std::string path_key(const std::filesystem::path& path) {
+  std::error_code error;
+  auto normalized = std::filesystem::weakly_canonical(path, error);
+  if (error) {
+    normalized = path.lexically_normal();
+  }
+  const std::wstring wide_path = normalized.native();
+  if (wide_path.size() <=
+      static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    const int path_length = static_cast<int>(wide_path.size());
+    const int lowercase_length = LCMapStringEx(
+        LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, wide_path.data(), path_length,
+        nullptr, 0, nullptr, nullptr, 0);
+    if (lowercase_length > 0) {
+      std::wstring lowercase_path(static_cast<std::size_t>(lowercase_length),
+                                  L'\0');
+      if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE,
+                        wide_path.data(), path_length, lowercase_path.data(),
+                        lowercase_length, nullptr, nullptr, 0) > 0) {
+        return path_to_utf8(std::filesystem::path(lowercase_path));
+      }
+    }
+  }
+  std::string key = path_to_utf8(normalized);
+  std::transform(key.begin(), key.end(), key.begin(), [](unsigned char value) {
+    return static_cast<char>(std::tolower(value));
+  });
+  return key;
+}
+
+[[nodiscard]] bool paths_refer_to_same_file(
+    const std::filesystem::path& left, const std::filesystem::path& right) {
+  if (path_key(left) == path_key(right)) {
+    return true;
+  }
+  std::error_code error;
+  return std::filesystem::exists(left, error) && !error &&
+         std::filesystem::exists(right, error) && !error &&
+         std::filesystem::equivalent(left, right, error) && !error;
+}
+
+using FileIdentity = std::pair<std::uint64_t, std::uint64_t>;
+
+[[nodiscard]] std::optional<FileIdentity> file_identity(
+    const std::filesystem::path& path) {
+  HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                 FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING,
+                             FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return std::nullopt;
+  }
+  BY_HANDLE_FILE_INFORMATION information{};
+  const BOOL read = GetFileInformationByHandle(file, &information);
+  CloseHandle(file);
+  if (!read) {
+    return std::nullopt;
+  }
+  const std::uint64_t file_index =
+      (static_cast<std::uint64_t>(information.nFileIndexHigh) << 32) |
+      information.nFileIndexLow;
+  return FileIdentity{information.dwVolumeSerialNumber, file_index};
+}
+
+[[nodiscard]] bool is_within_directory(
+    const std::filesystem::path& path,
+    const std::filesystem::path& directory) {
+  const auto path_name = path_key(path);
+  auto directory_name = path_key(directory);
+  if (path_name == directory_name) {
+    return true;
+  }
+  if (!directory_name.empty() && directory_name.back() != '\\' &&
+      directory_name.back() != '/') {
+    directory_name.push_back(std::filesystem::path::preferred_separator);
+  }
+  return path_name.starts_with(directory_name);
+}
+
+[[nodiscard]] bool has_jpeg_extension(const std::filesystem::path& path) {
+  auto extension = path.extension().string();
+  std::transform(extension.begin(), extension.end(), extension.begin(),
+                 [](unsigned char value) {
+                   return static_cast<char>(std::tolower(value));
+                 });
+  return extension == ".jpg" || extension == ".jpeg" ||
+         extension == ".jpe" || extension == ".jfif";
+}
+
+[[nodiscard]] bool is_directory_link(
+    const std::filesystem::directory_entry& entry) {
+  std::error_code error;
+  if (entry.is_symlink(error) && !error) {
+    return true;
+  }
+  const DWORD attributes = GetFileAttributesW(entry.path().c_str());
+  return attributes != INVALID_FILE_ATTRIBUTES &&
+         (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+         (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+struct BatchWorkItem {
+  std::filesystem::path input;
+  std::filesystem::path root;
+  std::filesystem::path output;
+  std::string status{"pending"};
+  std::string detail;
+};
+
+struct BatchPlan {
+  std::vector<BatchWorkItem> items;
+  std::optional<std::string> initialization_error;
+  ExitCode initialization_exit_code{ExitCode::file_or_resource};
+};
+
+[[nodiscard]] BatchPlan make_batch_plan(const CommandLine& command_line) {
+  BatchPlan plan;
+  const auto explicit_output =
+      command_line.batch_output_directory.has_value()
+          ? std::optional{
+                path_from_utf8(*command_line.batch_output_directory)}
+          : std::nullopt;
+  std::set<std::string> seen_inputs;
+  std::error_code error;
+
+  auto add_input = [&](const std::filesystem::path& input,
+                       const std::filesystem::path& root) {
+    if (seen_inputs.insert(path_key(input)).second) {
+      plan.items.push_back(BatchWorkItem{.input = input, .root = root});
+    }
+  };
+
+  for (const auto& input_argument : command_line.batch_inputs) {
+    const auto path = path_from_utf8(input_argument);
+    error.clear();
+    if (std::filesystem::is_directory(path, error) && !error) {
+      const auto root = std::filesystem::weakly_canonical(path, error);
+      if (error) {
+        plan.initialization_error =
+            "Unable to inspect input directory " + input_argument + ".";
+        return plan;
+      }
+      const auto output_root =
+          command_line.info
+              ? std::filesystem::path{}
+              : explicit_output.value_or(root / "JPEGTool_Output");
+      const bool output_is_nested =
+          !command_line.info && path_key(output_root) != path_key(root) &&
+          is_within_directory(output_root, root);
+      auto should_process = [&](const std::filesystem::directory_entry& entry) {
+        std::error_code type_error;
+        const bool symlink = entry.is_symlink(type_error) && !type_error;
+        type_error.clear();
+        const bool directory = entry.is_directory(type_error) && !type_error;
+        if (directory) {
+          return !is_directory_link(entry) &&
+                 (!output_is_nested ||
+                  !is_within_directory(entry.path(), output_root));
+        }
+        type_error.clear();
+        return (entry.is_regular_file(type_error) || symlink) &&
+               has_jpeg_extension(entry.path());
+      };
+
+      if (command_line.recursive) {
+        std::filesystem::recursive_directory_iterator iterator(
+            root, std::filesystem::directory_options::skip_permission_denied,
+            error);
+        if (error) {
+          plan.initialization_error =
+              "Unable to scan input directory " + input_argument + ".";
+          return plan;
+        }
+        const std::filesystem::recursive_directory_iterator end;
+        while (iterator != end) {
+          const bool process = should_process(*iterator);
+          std::error_code type_error;
+          const bool directory = iterator->is_directory(type_error);
+          if (directory && (!process || iterator->is_symlink(type_error))) {
+            iterator.disable_recursion_pending();
+          }
+          if (process && !directory) {
+            add_input(iterator->path(), root);
+          }
+          iterator.increment(error);
+          if (error) {
+            plan.initialization_error =
+                "Unable to scan input directory " + input_argument + ".";
+            return plan;
+          }
+        }
+      } else {
+        std::filesystem::directory_iterator iterator(
+            root, std::filesystem::directory_options::skip_permission_denied,
+            error);
+        if (error) {
+          plan.initialization_error =
+              "Unable to scan input directory " + input_argument + ".";
+          return plan;
+        }
+        for (const auto& entry : iterator) {
+          if (should_process(entry)) {
+            std::error_code type_error;
+            if (!entry.is_directory(type_error)) {
+              add_input(entry.path(), root);
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    error.clear();
+    const auto root = path.parent_path().empty()
+                          ? std::filesystem::current_path()
+                          : path.parent_path();
+    add_input(path, root);
+  }
+
+  for (BatchWorkItem& item : plan.items) {
+    const auto relative = item.input.lexically_relative(item.root);
+    const auto output_root =
+        explicit_output.value_or(item.root / "JPEGTool_Output");
+    item.output = output_root / relative;
+  }
+  std::sort(plan.items.begin(), plan.items.end(),
+            [](const BatchWorkItem& left, const BatchWorkItem& right) {
+              return path_key(left.input) < path_key(right.input);
+            });
+
+  if (plan.items.empty()) {
+    plan.initialization_error =
+        "No JPEG files were found in the batch inputs.";
+    plan.initialization_exit_code = ExitCode::invalid_arguments;
+    return plan;
+  }
+
+  if (!command_line.info) {
+    std::set<std::string> input_paths;
+    std::set<FileIdentity> input_identities;
+    std::map<std::string, std::vector<std::size_t>> output_paths;
+    std::map<FileIdentity, std::vector<std::size_t>> output_identities;
+    for (std::size_t index = 0; index < plan.items.size(); ++index) {
+      input_paths.insert(path_key(plan.items[index].input));
+      if (const auto identity = file_identity(plan.items[index].input)) {
+        input_identities.insert(*identity);
+      }
+      output_paths[path_key(plan.items[index].output)].push_back(index);
+      if (const auto identity = file_identity(plan.items[index].output)) {
+        output_identities[*identity].push_back(index);
+      }
+    }
+    auto mark_conflicts = [&](const auto& groups) {
+      for (const auto& [key, indices] : groups) {
+        static_cast<void>(key);
+        if (indices.size() < 2) {
+          continue;
+        }
+        for (const std::size_t index : indices) {
+          plan.items[index].status = "failed";
+          plan.items[index].detail =
+              "Output path conflicts with another input.";
+        }
+      }
+    };
+    mark_conflicts(output_paths);
+    mark_conflicts(output_identities);
+    for (BatchWorkItem& item : plan.items) {
+      const bool path_conflict = input_paths.contains(path_key(item.output));
+      const auto identity = file_identity(item.output);
+      if (path_conflict ||
+          (identity.has_value() && input_identities.contains(*identity))) {
+        item.status = "failed";
+        item.detail = "Output path refers to a batch source image.";
+      }
+    }
+  }
+  if (command_line.log_file.has_value()) {
+    const auto log = path_from_utf8(*command_line.log_file);
+    for (const BatchWorkItem& item : plan.items) {
+      if (paths_refer_to_same_file(log, item.input) ||
+          (!command_line.info && paths_refer_to_same_file(log, item.output))) {
+        plan.initialization_error =
+            "The log file conflicts with a batch input or output.";
+        return plan;
+      }
+    }
+  }
+  return plan;
+}
+
+[[nodiscard]] int write_batch_json(const BatchReport& report) {
+  std::ostringstream output;
+  output << "{\"mode\":\"batch\",\"status\":\"" << report.status
+         << "\",\"total\":" << report.total << ",\"succeeded\":"
+         << report.succeeded << ",\"skipped\":" << report.skipped
+         << ",\"failed\":" << report.failed << ",\"input_bytes\":"
+         << report.input_bytes << ",\"output_bytes\":" << report.output_bytes
+         << ",\"saved_bytes\":";
+  if (report.saved_bytes.has_value()) {
+    output << *report.saved_bytes;
+  } else {
+    output << "null";
+  }
+  output << ",\"saved_percent\":";
+  if (report.saved_percent.has_value()) {
+    output << *report.saved_percent;
+  } else {
+    output << "null";
+  }
+  output << ",\"elapsed_ms\":" << report.elapsed_ms << ",\"items\":[";
+  for (std::size_t index = 0; index < report.items.size(); ++index) {
+    if (index != 0) {
+      output << ',';
+    }
+    const BatchItemReport& item = report.items[index];
+    output << "{\"input\":\"" << json_escape(item.input) << "\",\"output\":\""
+           << json_escape(item.output) << "\",\"status\":\""
+           << json_escape(item.status) << "\",\"detail\":\""
+           << json_escape(item.detail) << "\",\"exit_code\":"
+           << item.exit_code << ",\"input_bytes\":" << item.input_bytes
+           << ",\"output_bytes\":" << item.output_bytes
+           << ",\"elapsed_ms\":" << item.elapsed_ms << ",\"report\":";
+    if (item.report_json.empty()) {
+      output << "null";
+    } else {
+      output << item.report_json;
+    }
+    output << '}';
+  }
+  output << "]}\n";
+  std::cout << output.str();
+  return std::cout ? static_cast<int>(ExitCode::success)
+                   : static_cast<int>(ExitCode::encoding_or_verification);
+}
+
+class ScopedCoutCapture {
+ public:
+  ScopedCoutCapture() : previous_(std::cout.rdbuf(buffer_.rdbuf())) {}
+  ~ScopedCoutCapture() { std::cout.rdbuf(previous_); }
+  [[nodiscard]] std::string contents() const { return buffer_.str(); }
+
+ private:
+  std::ostringstream buffer_;
+  std::streambuf* previous_;
+};
+
+[[nodiscard]] int run_batch(
+    const CommandLine& command_line, BatchPlan plan,
+    const std::optional<std::uint64_t>& memory_limit_bytes,
+    const std::shared_ptr<spdlog::logger>& logger) {
+  if (plan.initialization_error.has_value()) {
+    return emit_failure(
+        failure(plan.initialization_exit_code, "batch",
+                *plan.initialization_error),
+        command_line.json, logger);
+  }
+  for (const BatchWorkItem& item : plan.items) {
+    if (command_line.info || item.status == "failed" ||
+        (std::filesystem::exists(item.output) && !command_line.overwrite)) {
+      continue;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(item.output.parent_path(), error);
+    if (error) {
+      return emit_failure(
+          failure(ExitCode::file_or_resource, "batch",
+                  "Unable to create batch output directories."),
+          command_line.json, logger);
+    }
+  }
+
+  const auto started = std::chrono::steady_clock::now();
+  BatchReport report;
+  report.total = plan.items.size();
+  report.items.reserve(plan.items.size());
+  std::uint64_t successful_input_bytes = 0;
+
+  for (std::size_t index = 0; index < plan.items.size(); ++index) {
+    const auto item_started = std::chrono::steady_clock::now();
+    BatchWorkItem& work = plan.items[index];
+    BatchItemReport item;
+    item.input = path_to_utf8(work.input);
+    item.output = command_line.info ? std::string{} : path_to_utf8(work.output);
+
+    if (work.status == "failed") {
+      item.status = "failed";
+      item.detail = work.detail;
+      item.exit_code = static_cast<int>(ExitCode::file_or_resource);
+    } else if (!command_line.info &&
+               std::filesystem::exists(work.output) &&
+               !command_line.overwrite) {
+      item.status = "skipped";
+      item.detail = "Output already exists.";
+    } else {
+      std::error_code file_error;
+      const auto input_size = std::filesystem::file_size(work.input, file_error);
+      if (!file_error) {
+        item.input_bytes = input_size;
+      }
+
+      CommandLine single = command_line;
+      single.input = item.input;
+      single.output_path = command_line.info
+                               ? std::nullopt
+                               : std::optional{path_to_utf8(work.output)};
+      single.output_used = !command_line.info;
+      single.json = true;
+      if (command_line.subsampling_used && !command_line.info) {
+        single.info = true;
+        ScopedCoutCapture capture;
+        const int info_status = run_info(single, memory_limit_bytes, logger);
+        const auto info_json = capture.contents();
+        single.info = false;
+        if (info_status == static_cast<int>(ExitCode::success) &&
+            info_json.find("\"sampling\":\"420\"") != std::string::npos) {
+          if (command_line.optimize || command_line.auto_orient ||
+              !command_line.operations.empty()) {
+            single.subsampling_used = false;
+            single.subsampling.clear();
+            single.chroma_filter_used = false;
+            single.chroma_quality_used = false;
+            single.fixed_chroma_quality.reset();
+          } else {
+            item.status = "skipped";
+            item.detail = "Input is already 4:2:0.";
+          }
+        } else if (info_status != static_cast<int>(ExitCode::success)) {
+          item.status = "failed";
+          item.exit_code = info_status;
+          item.detail = json_message(info_json);
+          item.report_json = info_json;
+        }
+      }
+
+      if (item.status.empty()) {
+        item.status = "pending";
+      }
+      if (item.status == "pending") {
+        ScopedCoutCapture capture;
+        const int process_status =
+            command_line.info ? run_info(single, memory_limit_bytes, logger)
+                              : run_process(single, memory_limit_bytes, logger);
+        item.report_json = capture.contents();
+        item.exit_code = process_status;
+        if (process_status == static_cast<int>(ExitCode::success)) {
+          item.status = "succeeded";
+          if (!command_line.info) {
+            file_error.clear();
+            const auto output_size =
+                std::filesystem::file_size(work.output, file_error);
+            if (!file_error) {
+              item.output_bytes = output_size;
+              successful_input_bytes += item.input_bytes;
+              report.input_bytes += item.input_bytes;
+              report.output_bytes += item.output_bytes;
+            }
+          }
+        } else {
+          item.status = "failed";
+          item.detail = json_message(item.report_json);
+        }
+      }
+    }
+    item.elapsed_ms = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - item_started)
+                         .count();
+    if (item.status == "succeeded") {
+      ++report.succeeded;
+    } else if (item.status == "skipped") {
+      ++report.skipped;
+    } else {
+      ++report.failed;
+    }
+    std::cerr << '[' << index + 1 << '/' << report.total << "] "
+              << item.status << ' ' << item.input;
+    if (!item.detail.empty()) {
+      std::cerr << ' ' << item.detail;
+    } else if (item.status == "succeeded" && !command_line.info) {
+      std::cerr << ' ' << item.input_bytes << " -> " << item.output_bytes
+                << " bytes";
+    }
+    std::cerr << " (" << item.elapsed_ms << " ms)\n";
+    report.items.push_back(std::move(item));
+  }
+
+  report.status = report.failed == 0 ? "success" : "partial";
+  if (!command_line.info) {
+    report.saved_bytes =
+        static_cast<std::int64_t>(successful_input_bytes) -
+        static_cast<std::int64_t>(report.output_bytes);
+  }
+  if (!command_line.info && successful_input_bytes > 0) {
+    report.saved_percent =
+        (static_cast<double>(successful_input_bytes) -
+         static_cast<double>(report.output_bytes)) * 100.0 /
+        static_cast<double>(successful_input_bytes);
+  }
+  report.elapsed_ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+  if (command_line.json) {
+    const int serialization_status = write_batch_json(report);
+    if (serialization_status != static_cast<int>(ExitCode::success)) {
+      return serialization_status;
+    }
+    return report.failed == 0 ? 0 : 1;
+  }
+  std::cout << "Batch summary\n"
+            << "  Total: " << report.total << '\n'
+            << "  Succeeded: " << report.succeeded << '\n'
+            << "  Skipped: " << report.skipped << '\n'
+            << "  Failed: " << report.failed << '\n'
+            << "  Input size: " << report.input_bytes << " bytes\n"
+            << "  Output size: " << report.output_bytes << " bytes\n";
+  if (report.saved_bytes.has_value()) {
+    std::cout << "  Saved: " << *report.saved_bytes << " bytes";
+    if (report.saved_percent.has_value()) {
+      std::cout << " (" << *report.saved_percent << "%)";
+    }
+    std::cout << '\n';
+  }
+  std::cout << "  Elapsed: " << report.elapsed_ms << " ms\n";
+  return report.failed == 0 ? 0 : 1;
+}
+
 [[nodiscard]] int run_command(const std::vector<std::string>& arguments) {
   CommandLine command_line;
+  command_line.batch =
+      arguments.size() > 1 && arguments[1] == "batch";
+  std::vector<std::string> parsed_arguments = arguments;
+  if (command_line.batch) {
+    parsed_arguments.erase(parsed_arguments.begin() + 1);
+  }
   argparse::ArgumentParser program(
       "jpegtool", std::string{jpegtool::version()},
       argparse::default_arguments::none);
@@ -2788,11 +3408,25 @@ read_published_jpeg_bytes(
   program.add_argument("--log-file")
       .metavar("PATH")
       .help("Also write detailed diagnostics to this file.");
-  program.add_argument("input")
-      .metavar("JPEG")
-      .default_value(std::string{})
-      .nargs(0, 1)
-      .help("Input JPEG path.");
+  if (command_line.batch) {
+    program.add_argument("input")
+        .metavar("INPUTS")
+        .nargs(0, -1)
+        .help("One or more JPEG files or directories.");
+    program.add_argument("--recursive")
+        .flag()
+        .store_into(command_line.recursive)
+        .help("Recursively scan input directories.");
+    program.add_argument("--output-dir")
+        .metavar("PATH")
+        .help("Write results to this output directory.");
+  } else {
+    program.add_argument("input")
+        .metavar("JPEG")
+        .default_value(std::string{})
+        .nargs(0, 1)
+        .help("Input JPEG path. Use the batch subcommand for multiple inputs.");
+  }
   program.add_argument("--info")
       .flag()
       .help("Show JPEG information without creating an output file.");
@@ -2801,7 +3435,7 @@ read_published_jpeg_bytes(
       .help("Compare the input JPEG with another JPEG.");
   program.add_argument("-o", "--output")
       .metavar("PATH")
-      .help("Output path. Defaults to a name derived from the requested operation.");
+      .help("Single-image output path. Batch mode uses --output-dir.");
   program.add_argument("--optimize")
       .flag()
       .help("Optimize the JPEG coding while preserving its coefficients.");
@@ -2895,12 +3529,12 @@ read_published_jpeg_bytes(
         .flag()
         .help("Compare six Q100 chroma filters and Lanczos3 edge/anti-ringing variants without writing files.");
 
-  if (arguments.size() == 1) {
+  if (parsed_arguments.size() == 1 && !command_line.batch) {
     std::cout << program;
     return static_cast<int>(ExitCode::success);
   }
   try {
-    program.parse_args(arguments);
+    program.parse_args(parsed_arguments);
   } catch (const std::exception& error) {
     std::cerr << "error: " << error.what() << "\n\n" << program;
     return static_cast<int>(ExitCode::invalid_arguments);
@@ -2927,8 +3561,16 @@ read_published_jpeg_bytes(
     return static_cast<int>(ExitCode::success);
   }
 
-  command_line.input = program.get<std::string>("input");
-  if (command_line.input.empty()) {
+  if (command_line.batch) {
+    command_line.batch_inputs = program.get<std::vector<std::string>>("input");
+    if (program.is_used("--output-dir")) {
+      command_line.batch_output_directory =
+          program.get<std::string>("--output-dir");
+    }
+  } else {
+    command_line.input = program.get<std::string>("input");
+  }
+  if (!command_line.batch && command_line.input.empty()) {
     std::cerr << "error: an input JPEG path is required.\n\n" << program;
     return static_cast<int>(ExitCode::invalid_arguments);
   }
@@ -2991,8 +3633,29 @@ read_published_jpeg_bytes(
     std::cerr << "error: --verify and --no-verify cannot be combined.\n";
     return static_cast<int>(ExitCode::invalid_arguments);
   }
+  if (command_line.batch &&
+      (command_line.output_used || command_line.compare_path.has_value() ||
+       command_line.filter_experiment ||
+       (command_line.info &&
+        command_line.batch_output_directory.has_value()))) {
+    return emit_failure(
+        failure(ExitCode::invalid_arguments, "batch",
+                "Batch mode does not accept --output, --compare, or --filter-experiment."),
+        command_line.json, nullptr);
+  }
   if (const auto invalid = validate_mode(command_line); invalid.has_value()) {
     return emit_failure(*invalid, command_line.json, nullptr);
+  }
+
+  std::optional<BatchPlan> batch_plan;
+  if (command_line.batch) {
+    batch_plan.emplace(make_batch_plan(command_line));
+    if (batch_plan->initialization_error.has_value()) {
+      return emit_failure(
+          failure(batch_plan->initialization_exit_code, "batch",
+                  *batch_plan->initialization_error),
+          command_line.json, nullptr);
+    }
   }
 
   std::optional<std::uint64_t> memory_limit_bytes;
@@ -3020,6 +3683,10 @@ read_published_jpeg_bytes(
   const auto logger = logging->logger();
 
   try {
+    if (command_line.batch) {
+      return run_batch(command_line, std::move(*batch_plan),
+                       memory_limit_bytes, logger);
+    }
     if (command_line.info) {
       return run_info(command_line, memory_limit_bytes, logger);
     }

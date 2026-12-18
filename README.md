@@ -48,6 +48,26 @@ Apply a direction transform or optimize the JPEG:
 
 Direction operations use the display orientation by default. Specify `--orientation stored` to use the stored image orientation. Use `--flip horizontal` or `--flip vertical` to mirror the image. JPEGTool reports an error if the image dimensions do not permit a perfect transform.
 
+Process multiple photos with one command:
+
+```powershell
+# Scan one directory level and write results under JPEGTool_Output
+.\jpegtool.exe batch "D:\Photos" --subsampling 420
+
+# Include subdirectories and preserve their relative paths
+.\jpegtool.exe batch "D:\Photos" --recursive --optimize
+
+# Mix directories and individual files, select an output root, and get JSON
+.\jpegtool.exe batch "D:\Photos" "E:\Other\photo.jpg" --output-dir "F:\Processed" --optimize --json
+
+# Inspect a whole folder without creating image outputs
+.\jpegtool.exe batch "D:\Photos" --info
+```
+
+Batch scanning recognizes `.jpg`, `.jpeg`, `.jpe`, and `.jfif` without regard to case. Explicit file paths are read regardless of extension. The default output root is a `JPEGTool_Output` folder next to each input root. Existing output files are skipped. Use `--overwrite` to replace them. Batch originals remain protected, including when an output path or hard link refers to an input. A failed file is reported and later files continue. The command returns 1 if any file failed, 2 for invalid arguments or an empty scan, and 5 when batch initialization fails. JSON progress is written to standard error and one summary document is written to standard output.
+
+When only `--subsampling 420` is requested, files that already use 4:2:0 are skipped. When another operation is also requested, JPEGTool performs that operation without attempting a second chroma downsampling.
+
 Compare images and inspect diagnostics:
 
 ```powershell

@@ -48,6 +48,26 @@ JPEGTool 是一个 Windows x64 命令行工具，支持在 JPEG 系数层面进�
 
 方向操作默认以显示方向为参考。需要以文件存储方向为参考时，可指定 `--orientation stored`。水平或垂直镜像使用 `--flip horizontal` 或 `--flip vertical`。不能完美变换的尺寸会报错。
 
+一次处理多张照片：
+
+```powershell
+# 扫描当前目录层级，结果写入 JPEGTool_Output
+.\jpegtool.exe batch "D:\Photos" --subsampling 420
+
+# 同时扫描子目录，并保留相对目录结构
+.\jpegtool.exe batch "D:\Photos" --recursive --optimize
+
+# 混合目录和单张照片，指定输出根目录并生成 JSON
+.\jpegtool.exe batch "D:\Photos" "E:\Other\photo.jpg" --output-dir "F:\Processed" --optimize --json
+
+# 检查整个目录，不生成图像文件
+.\jpegtool.exe batch "D:\Photos" --info
+```
+
+目录扫描按大小写不敏感方式识别 `.jpg`、`.jpeg`、`.jpe` 和 `.jfif`。显式指定的文件会按内容读取，不受扩展名限制。默认在每个输入根目录旁创建 `JPEGTool_Output`。已有输出会跳过，使用 `--overwrite` 可重新生成。批次中的全部原图都会受到保护，输出路径或硬链接指向原图时也会拒绝处理。单张失败后会继续处理后续照片。只要有照片失败，退出码为 1；参数错误或扫描结果为空时为 2；批次初始化失败时为 5。JSON 模式将进度写入标准错误，并在标准输出写入一份汇总文档。
+
+只请求 `--subsampling 420` 时，已使用 4:2:0 的照片会跳过。如果还请求了其他操作，JPEGTool 会执行这些操作，并跳过重复的色度降采样。
+
 比较和诊断：
 
 ```powershell
