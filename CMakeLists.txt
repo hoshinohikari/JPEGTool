@@ -169,7 +169,7 @@ if(JPEGTOOL_BUILD_TESTS)
       "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/batch_smoke.py"
       "$<TARGET_FILE:jpegtool>"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/samples/local/_DSC5247.jpg"
+      "${JPEGTOOL_CJPEG_EXECUTABLE}"
   )
 
   add_executable(jpegtool_memory_budget_tests
