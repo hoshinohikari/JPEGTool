@@ -142,8 +142,13 @@ std::expected<ParsedExifFields, DirectionTransformError> parse_exif_segment(
     }
     const auto type = read_u16(tiff, entry + 2, little_endian);
     const auto count = read_u32(tiff, entry + 4, little_endian);
-    const auto value = read_u16(tiff, entry + 8, little_endian);
-    if (type != 3 || count != 1 || !value) {
+    std::optional<std::uint32_t> value;
+    if (type == 3) {
+      value = read_u16(tiff, entry + 8, little_endian);
+    } else if (*tag == kOrientationTag && type == 9) {
+      value = read_u32(tiff, entry + 8, little_endian);
+    }
+    if (count != 1 || !value || *value > 65535) {
       return std::unexpected(make_error(
           DirectionTransformErrorCode::invalid_exif_metadata,
           "EXIF orientation or YCbCrPositioning has an unsupported type or count.",
@@ -157,7 +162,7 @@ std::expected<ParsedExifFields, DirectionTransformError> parse_exif_segment(
           DirectionTransformErrorCode::invalid_exif_metadata,
           "EXIF contains conflicting values for a direction field.", *tag));
     }
-    target = *value;
+    target = static_cast<std::uint16_t>(*value);
   }
 
   if (fields.orientation.has_value() &&

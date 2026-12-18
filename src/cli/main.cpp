@@ -3046,6 +3046,32 @@ read_published_jpeg_bytes(
 }  // namespace jpegtool::cli
 
 int wmain(int argc, wchar_t* argv[]) {
+  // CLI messages are UTF-8. Match the console code page while this process
+  // writes to an actual console; redirected output remains UTF-8 bytes.
+  DWORD console_mode = 0;
+  const HANDLE stdout_handle = GetStdHandle(STD_OUTPUT_HANDLE);
+  const HANDLE stderr_handle = GetStdHandle(STD_ERROR_HANDLE);
+  const bool has_console =
+      (stdout_handle != INVALID_HANDLE_VALUE &&
+       GetConsoleMode(stdout_handle, &console_mode)) ||
+      (stderr_handle != INVALID_HANDLE_VALUE &&
+       GetConsoleMode(stderr_handle, &console_mode));
+  struct ConsoleCodePageGuard {
+    UINT previous{};
+    ~ConsoleCodePageGuard() {
+      std::cout.flush();
+      std::cerr.flush();
+      if (previous != 0) {
+        SetConsoleOutputCP(previous);
+      }
+    }
+  } code_page;
+  if (has_console) {
+    const UINT previous = GetConsoleOutputCP();
+    if (previous != 0 && previous != CP_UTF8 && SetConsoleOutputCP(CP_UTF8)) {
+      code_page.previous = previous;
+    }
+  }
   try {
     std::vector<std::string> arguments;
     arguments.reserve(static_cast<std::size_t>(argc));

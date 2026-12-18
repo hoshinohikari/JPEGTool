@@ -430,7 +430,9 @@ std::vector<const TiffEntry*> entries_for_tag(const TiffIfd& ifd,
 std::expected<std::uint32_t, MetadataError> read_single_unsigned(
     std::span<const std::uint8_t> tiff, const TiffEntry& entry,
     bool little_endian) {
-  if (entry.count != 1 || (entry.type != 3 && entry.type != 4)) {
+  if (entry.count != 1 ||
+      (entry.type != 3 && entry.type != 4 &&
+       !(entry.tag == kOrientationTag && entry.type == 9))) {
     return std::unexpected(make_error(
         MetadataErrorCode::invalid_exif,
         "An affected EXIF integer field has an unsupported type or count.",
@@ -452,6 +454,11 @@ std::expected<std::uint32_t, MetadataError> read_single_unsigned(
         MetadataErrorCode::invalid_exif,
         "An affected EXIF LONG value is truncated.", {}, {}, entry.tag));
   }
+  if (entry.type == 9 && *value > 0x7fffffffU) {
+    return std::unexpected(make_error(
+        MetadataErrorCode::invalid_exif,
+        "EXIF Orientation SLONG must not be negative.", {}, {}, entry.tag));
+  }
   return *value;
 }
 
@@ -467,7 +474,9 @@ std::expected<void, MetadataError> set_single_unsigned(
     }
     write_u16(tiff, entry.entry_offset + 8,
               static_cast<std::uint16_t>(value), little_endian);
-  } else if (entry.type == 4) {
+  } else if (entry.type == 4 ||
+             (entry.tag == kOrientationTag && entry.type == 9 &&
+              value <= 0x7fffffffU)) {
     write_u32(tiff, entry.entry_offset + 8, value, little_endian);
   } else {
     return std::unexpected(make_error(
