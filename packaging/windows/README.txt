@@ -3,7 +3,7 @@ JPEGTool 1.1.0 — Windows x64 portable build
 Requirements
 ------------
 Windows x64 and a CPU that supports AVX2. Keep jpegtool.exe and the DLL files
-in this directory together. No Python, vcpkg installation, or Visual Studio
+in this directory together. No Python, Conan installation, or Visual Studio
 development environment is needed to run the tool.
 
 Examples (PowerShell)

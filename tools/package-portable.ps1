@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string] $BuildDirectory,
     [string] $OutputDirectory = "out/release",
+    [string] $ConanGeneratorsDirectory = "build/Windows/build/generators",
     [string] $CMakePath
 )
 
@@ -37,10 +38,6 @@ function Get-Sha256Hex([string] $Path) {
     }
 }
 
-$triplet = Get-CMakeCacheValue "VCPKG_TARGET_TRIPLET"
-if ($triplet -ne "x64-windows") {
-    throw "Portable packaging requires VCPKG_TARGET_TRIPLET=x64-windows; found '$triplet'."
-}
 $tests = Get-CMakeCacheValue "JPEGTOOL_BUILD_TESTS"
 if ($tests -ne "OFF") {
     throw "Use a runtime-only build with JPEGTOOL_BUILD_TESTS=OFF; found '$tests'."
@@ -60,18 +57,20 @@ if ($LASTEXITCODE -ne 0 -or $versionLine -notmatch '^JPEGTool ([0-9][^ ]*)$') {
 }
 $version = $Matches[1]
 
-$installedRoot = Get-CMakeCacheValue "VCPKG_INSTALLED_DIR"
-if (-not $installedRoot) {
-    throw "CMakeCache.txt has no VCPKG_INSTALLED_DIR value."
+$generatorsPath = (Resolve-Path -LiteralPath $ConanGeneratorsDirectory).Path
+$conanManifest = Join-Path $generatorsPath "jpegtool-conan-packages.json"
+if (-not (Test-Path -LiteralPath $conanManifest -PathType Leaf)) {
+    throw "Conan package manifest missing. Run conan install with the current conanfile.py: $conanManifest"
 }
-$vcpkgTripletRoot = Join-Path $installedRoot $triplet
-$vcpkgBin = Join-Path $vcpkgTripletRoot "bin"
-$vcpkgShare = Join-Path $vcpkgTripletRoot "share"
-$vcpkgStatus = Join-Path $installedRoot "vcpkg/status"
-foreach ($requiredPath in @($vcpkgBin, $vcpkgShare, $vcpkgStatus)) {
-    if (-not (Test-Path -LiteralPath $requiredPath)) {
-        throw "Required runtime-only vcpkg metadata is missing: $requiredPath"
-    }
+$manifest = Get-Content -Raw -LiteralPath $conanManifest | ConvertFrom-Json
+if ($manifest.build_type -ne "Release") {
+    throw "Portable packaging requires a Conan Release install."
+}
+$toolchain = Get-CMakeCacheValue "CMAKE_TOOLCHAIN_FILE"
+$expectedToolchain = Join-Path $generatorsPath "conan_toolchain.cmake"
+if (-not $toolchain -or
+    (Get-FullPath $toolchain) -ine (Get-FullPath $expectedToolchain)) {
+    throw "The build tree must use the Conan toolchain matching ConanGeneratorsDirectory."
 }
 
 $compiler = Get-CMakeCacheValue "CMAKE_CXX_COMPILER"
@@ -146,9 +145,7 @@ $packageScript = Join-Path $repoRoot "cmake/package-portable-windows.cmake"
 $packageReadme = Join-Path $repoRoot "packaging/windows/README.txt"
 $cmakeArguments = @(
     "-DJPEGTOOL_EXE=$exe",
-    "-DVCPKG_BIN=$vcpkgBin",
-    "-DVCPKG_SHARE=$vcpkgShare",
-    "-DVCPKG_STATUS=$vcpkgStatus",
+    "-DCONAN_MANIFEST=$conanManifest",
     "-DMSVC_REDIST_X64=$msvcRedistX64",
     "-DMSVC_REDIST_VERSION=$msvcVersion",
     "-DPACKAGE_STAGE=$stagePath",

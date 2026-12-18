@@ -1,6 +1,73 @@
 # JPEGTool
 
-JPEGTool is a Windows x64 JPEG coefficient processing project. The current build establishes the C++23 core library, command-line shell, vcpkg dependency manifest and test entry points.
+[简体中文](README.zh-CN.md)
+
+JPEGTool is a Windows x64 command-line tool for JPEG coefficient-preserving transforms, optimization, and chroma subsampling.
+
+## Usage
+
+Extract the Windows x64 portable package and open PowerShell in that directory. Running JPEGTool requires a CPU with AVX2 support. Keep `jpegtool.exe` and the packaged DLLs in the same directory.
+
+Inspect a JPEG without creating an output file:
+
+```powershell
+.\jpegtool.exe "D:\Photos\photo.jpg" --info
+```
+
+Convert a 4:4:4 JPEG to 4:2:0. The default uses the Lanczos3 filter and automatic chroma quantization:
+
+```powershell
+.\jpegtool.exe "D:\Photos\photo.jpg" --subsampling 420
+```
+
+When `-o` is omitted, the output is saved beside the input with a name such as `photo_420.jpg`. The output may be larger than the original. Conversion preserves the effective luminance quantized coefficients and their quantization table. Chroma subsampling loses some color information.
+
+Specify an output path, fixed chroma quality, and filter:
+
+```powershell
+.\jpegtool.exe "D:\Photos\photo.jpg" --subsampling 420 --chroma-quality 100 --filter box -o "D:\Photos\photo_420.jpg"
+```
+
+`--chroma-quality` accepts `auto` or a value from 1 to 100. Quality 100 uses an all-ones chroma quantization table. The available filters are `lanczos3` and `box`.
+
+Apply a direction transform or optimize the JPEG:
+
+```powershell
+# Rotate 90 degrees clockwise; 180 and 270 are also supported
+.\jpegtool.exe "D:\Photos\photo.jpg" --rotate 90
+
+# Apply the EXIF display orientation
+.\jpegtool.exe "D:\Photos\photo.jpg" --auto-orient
+
+# Rotate and convert chroma in one operation
+.\jpegtool.exe "D:\Photos\photo.jpg" --rotate 90 --subsampling 420
+
+# Optimize entropy coding while preserving sampling and effective coefficients
+.\jpegtool.exe "D:\Photos\photo.jpg" --optimize
+```
+
+Direction operations use the display orientation by default. Specify `--orientation stored` to use the stored image orientation. Use `--flip horizontal` or `--flip vertical` to mirror the image. JPEGTool reports an error if the image dimensions do not permit a perfect transform.
+
+Compare images and inspect diagnostics:
+
+```powershell
+# Compare effective coefficients, quantization tables, and ICC profiles
+.\jpegtool.exe "D:\Photos\original.jpg" --compare "D:\Photos\result.jpg"
+
+# Include quality analysis after conversion
+.\jpegtool.exe "D:\Photos\photo.jpg" --subsampling 420 --analyze-quality
+
+# Produce a machine-readable report and detailed diagnostics
+.\jpegtool.exe "D:\Photos\photo.jpg" --info --json --verbose
+
+.\jpegtool.exe --help
+```
+
+`--json` writes JSON to standard output, and `--verbose` writes detailed diagnostics to standard error. Use `--memory-limit 2048` to set a 2048 MiB memory budget.
+
+Output is read back and verified by default. Existing targets are protected unless `--overwrite` is specified, and the input file remains protected. Use `--no-verify` to skip readback verification. JPEGTool preserves photo metadata where possible, so output may still contain GPS and other personal information.
+
+Supported inputs are 8-bit, three-component YCbCr, Huffman-encoded baseline or progressive JPEGs with 4:4:4 or 4:2:0 sampling. Only 4:4:4 inputs can be converted to 4:2:0. MPF multi-picture containers and other unsupported formats are rejected. Use `--verbose` for detailed diagnostics.
 
 ## Requirements
 
@@ -34,6 +101,27 @@ cmake --build --preset runtime-release
 Replace `vs18` with `vs17` to use the Visual Studio 2022 presets.
 
 Build output and the manifest-mode vcpkg installation live under `out/`, which is ignored by Git.
+
+## Package a Conan Release build
+
+Install the Release dependencies with the current `conanfile.py` to generate
+`jpegtool-conan-packages.json`, then configure and build with the matching
+Conan toolchain. The default generators directory is
+`build/Windows/build/generators`.
+
+```powershell
+conan install . --output-folder=build/Windows --build=missing --settings=build_type=Release
+cmake -S . -B build/conan-release -G "Visual Studio 18 2026" -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/build/Windows/build/generators/conan_toolchain.cmake" `
+  -DJPEGTOOL_BUILD_TESTS=OFF
+cmake --build build/conan-release --config Release
+./tools/package-portable.ps1 -BuildDirectory build/conan-release
+```
+
+If Conan used a different output folder, pass its generators directory with
+`-ConanGeneratorsDirectory`. The script scans the executable's runtime
+dependencies, collects the matching MSVC/OpenMP redistributables and Conan
+package licenses, and writes the ZIP and checksums under `out/release/`.
 
 ## Optional quality analysis
 

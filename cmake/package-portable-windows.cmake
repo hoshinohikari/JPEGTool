@@ -4,7 +4,7 @@ if(POLICY CMP0207)
   cmake_policy(SET CMP0207 NEW)
 endif()
 
-foreach(_required JPEGTOOL_EXE VCPKG_BIN VCPKG_SHARE VCPKG_STATUS
+foreach(_required JPEGTOOL_EXE CONAN_MANIFEST
                   MSVC_REDIST_X64 PACKAGE_STAGE PACKAGING_README
                   MSVC_REDIST_VERSION RELEASE_VERSION DUMPBIN_PATH)
   if(NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
@@ -12,7 +12,7 @@ foreach(_required JPEGTOOL_EXE VCPKG_BIN VCPKG_SHARE VCPKG_STATUS
   endif()
 endforeach()
 
-foreach(_path JPEGTOOL_EXE VCPKG_BIN VCPKG_SHARE VCPKG_STATUS
+foreach(_path JPEGTOOL_EXE CONAN_MANIFEST
               MSVC_REDIST_X64 PACKAGING_README DUMPBIN_PATH)
   if(NOT EXISTS "${${_path}}")
     message(FATAL_ERROR "Packaging input does not exist: ${_path}=${${_path}}")
@@ -22,6 +22,24 @@ endforeach()
 if(NOT EXISTS "${JPEGTOOL_EXE}" OR IS_DIRECTORY "${JPEGTOOL_EXE}")
   message(FATAL_ERROR "JPEGTool executable is missing: ${JPEGTOOL_EXE}")
 endif()
+
+file(READ "${CONAN_MANIFEST}" _conan_json)
+string(JSON _conan_build_type GET "${_conan_json}" build_type)
+if(NOT _conan_build_type STREQUAL "Release")
+  message(FATAL_ERROR "Conan manifest must describe a Release install")
+endif()
+string(JSON _conan_count LENGTH "${_conan_json}" packages)
+if(_conan_count LESS 1)
+  message(FATAL_ERROR "Conan manifest contains no host packages")
+endif()
+math(EXPR _conan_last "${_conan_count} - 1")
+set(_conan_bins)
+foreach(_index RANGE 0 ${_conan_last})
+  string(JSON _root GET "${_conan_json}" packages ${_index} package_folder)
+  if(EXISTS "${_root}/bin")
+    list(APPEND _conan_bins "${_root}/bin")
+  endif()
+endforeach()
 
 set(CMAKE_GET_RUNTIME_DEPENDENCIES_PLATFORM windows+pe)
 set(CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL dumpbin)
@@ -34,7 +52,7 @@ set(CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND "${DUMPBIN_PATH}")
 file(GET_RUNTIME_DEPENDENCIES
   EXECUTABLES "${JPEGTOOL_EXE}"
   DIRECTORIES
-    "${VCPKG_BIN}"
+    ${_conan_bins}
     "${MSVC_REDIST_X64}"
   RESOLVED_DEPENDENCIES_VAR _resolved_dependencies
   UNRESOLVED_DEPENDENCIES_VAR _unresolved_dependencies
@@ -61,22 +79,19 @@ if(_conflicting_dependencies_FILENAMES)
   message(FATAL_ERROR "Conflicting runtime dependency names: ${_conflicting_text}")
 endif()
 
-file(MAKE_DIRECTORY "${PACKAGE_STAGE}" "${PACKAGE_STAGE}/licenses/vcpkg")
+file(MAKE_DIRECTORY "${PACKAGE_STAGE}" "${PACKAGE_STAGE}/licenses/conan")
 file(COPY_FILE "${JPEGTOOL_EXE}" "${PACKAGE_STAGE}/jpegtool.exe")
 file(COPY_FILE "${PACKAGING_README}" "${PACKAGE_STAGE}/README.txt")
 
 file(REAL_PATH "${JPEGTOOL_EXE}" _exe_real_path)
 get_filename_component(_exe_directory "${_exe_real_path}" DIRECTORY)
-file(REAL_PATH "${VCPKG_BIN}" _vcpkg_bin_real_path)
 file(REAL_PATH "${MSVC_REDIST_X64}" _msvc_redist_real_path)
 file(TO_CMAKE_PATH "${_exe_directory}" _exe_directory)
-file(TO_CMAKE_PATH "${_vcpkg_bin_real_path}" _vcpkg_bin_real_path)
 file(TO_CMAKE_PATH "${_msvc_redist_real_path}" _msvc_redist_real_path)
 string(TOLOWER "${_exe_directory}/" _exe_prefix)
-string(TOLOWER "${_vcpkg_bin_real_path}/" _vcpkg_prefix)
 string(TOLOWER "${_msvc_redist_real_path}/" _msvc_redist_prefix)
 
-set(_packaged_vcpkg_dlls)
+set(_packaged_conan_dlls)
 set(_packaged_msvc_dlls)
 set(_resolved_non_system)
 set(_redist_dlls)
@@ -133,80 +148,43 @@ foreach(_dependency IN LISTS _resolved_dependencies)
   endif()
 
   string(FIND "${_dependency_lower}/" "${_exe_prefix}" _in_exe_directory)
-  string(FIND "${_dependency_lower}/" "${_vcpkg_prefix}" _in_vcpkg_bin)
-  if(_in_exe_directory EQUAL 0 OR _in_vcpkg_bin EQUAL 0)
+  set(_in_conan_bin FALSE)
+  foreach(_bin IN LISTS _conan_bins)
+    file(REAL_PATH "${_bin}" _bin_real)
+    string(TOLOWER "${_bin_real}/" _bin_prefix)
+    string(FIND "${_dependency_lower}/" "${_bin_prefix}" _in_bin)
+    if(_in_bin EQUAL 0)
+      set(_in_conan_bin TRUE)
+    endif()
+  endforeach()
+  if(_in_exe_directory EQUAL 0 OR _in_conan_bin)
     file(COPY_FILE "${_dependency_real_path}"
       "${PACKAGE_STAGE}/${_dependency_name}")
-    list(APPEND _packaged_vcpkg_dlls "${_dependency_name}")
+    list(APPEND _packaged_conan_dlls "${_dependency_name}")
     list(APPEND _resolved_non_system "${_dependency_real_path}")
   else()
     message(FATAL_ERROR
-      "Resolved non-system dependency is outside the build output, vcpkg bin, "
+      "Resolved non-system dependency is outside the build output, Conan package bins, "
       "and MSVC redist directories: ${_dependency_real_path}")
   endif()
 endforeach()
 
-list(REMOVE_DUPLICATES _packaged_vcpkg_dlls)
+list(REMOVE_DUPLICATES _packaged_conan_dlls)
 list(REMOVE_DUPLICATES _packaged_msvc_dlls)
-list(SORT _packaged_vcpkg_dlls)
+list(SORT _packaged_conan_dlls)
 list(SORT _packaged_msvc_dlls)
 
-# Include the copyright notice shipped for every port in the runtime-only
-# manifest install. This also covers header-only and static-linked code.
-file(GLOB _copyright_files LIST_DIRECTORIES FALSE
-  "${VCPKG_SHARE}/*/copyright")
-if(NOT _copyright_files)
-  message(FATAL_ERROR "No vcpkg copyright notices found in ${VCPKG_SHARE}")
-endif()
-
-file(READ "${VCPKG_STATUS}" _vcpkg_status)
-string(REPLACE "\r\n" "\n" _vcpkg_status "${_vcpkg_status}")
-string(REPLACE "\r" "\n" _vcpkg_status "${_vcpkg_status}")
-string(REPLACE "\n\n" "\n|PACKAGE_BREAK|\n" _vcpkg_status "${_vcpkg_status}")
-string(REPLACE "\n" ";" _vcpkg_status_lines "${_vcpkg_status}")
-set(_installed_packages)
-set(_current_package "")
-set(_current_version "")
-set(_current_architecture "")
-set(_current_status "")
-foreach(_line IN LISTS _vcpkg_status_lines)
-  if(_line STREQUAL "|PACKAGE_BREAK|")
-    if(_current_package AND _current_status STREQUAL "install ok installed")
-      list(APPEND _installed_packages "${_current_package}|${_current_version}|${_current_architecture}")
-    endif()
-    set(_current_package "")
-    set(_current_version "")
-    set(_current_architecture "")
-    set(_current_status "")
-  elseif(_line MATCHES "^Package: (.+)$")
-    set(_current_package "${CMAKE_MATCH_1}")
-  elseif(_line MATCHES "^Version: (.+)$")
-    set(_current_version "${CMAKE_MATCH_1}")
-  elseif(_line MATCHES "^Architecture: (.+)$")
-    set(_current_architecture "${CMAKE_MATCH_1}")
-  elseif(_line MATCHES "^Status: (.+)$")
-    set(_current_status "${CMAKE_MATCH_1}")
-  endif()
-endforeach()
-if(_current_package AND _current_status STREQUAL "install ok installed")
-  list(APPEND _installed_packages "${_current_package}|${_current_version}|${_current_architecture}")
-endif()
-
 set(_license_packages)
-foreach(_copyright IN LISTS _copyright_files)
-  get_filename_component(_package_directory "${_copyright}" DIRECTORY)
-  get_filename_component(_package_name "${_package_directory}" NAME)
-  set(_version "unknown")
-  foreach(_package_record IN LISTS _installed_packages)
-    if(_package_record MATCHES "^${_package_name}\\|([^|]*)\\|")
-      set(_version "${CMAKE_MATCH_1}")
-      break()
-    endif()
-  endforeach()
-  file(MAKE_DIRECTORY "${PACKAGE_STAGE}/licenses/vcpkg/${_package_name}")
-  file(COPY_FILE "${_copyright}"
-    "${PACKAGE_STAGE}/licenses/vcpkg/${_package_name}/copyright")
-  list(APPEND _license_packages "${_package_name} ${_version}")
+foreach(_index RANGE 0 ${_conan_last})
+  string(JSON _name GET "${_conan_json}" packages ${_index} name)
+  string(JSON _version GET "${_conan_json}" packages ${_index} version)
+  string(JSON _root GET "${_conan_json}" packages ${_index} package_folder)
+  if(NOT EXISTS "${_root}/licenses")
+    message(FATAL_ERROR "Missing license directory for ${_name}/${_version}: ${_root}")
+  endif()
+  file(MAKE_DIRECTORY "${PACKAGE_STAGE}/licenses/conan/${_name}")
+  file(COPY "${_root}/licenses/" DESTINATION "${PACKAGE_STAGE}/licenses/conan/${_name}")
+  list(APPEND _license_packages "${_name} ${_version}")
 endforeach()
 list(SORT _license_packages)
 
@@ -217,13 +195,13 @@ file(WRITE "${PACKAGE_STAGE}/DEPENDENCIES.md"
   "# Runtime dependency audit\n\n"
   "- Application: JPEGTool ${RELEASE_VERSION}, Windows x64 Release\n"
   "- CPU requirement: AVX2\n"
-  "- Core linkage: static; vcpkg triplet: x64-windows (dynamic)\n"
+  "- Core linkage: static; dependency source: Conan Release packages\n"
   "- MSVC/OpenMP x64 redist version: ${MSVC_REDIST_VERSION}\n"
   "- Dependency scan: CMake `file(GET_RUNTIME_DEPENDENCIES)` over the linked executable, including transitive PE imports\n"
   "- Windows System32/WinSxS and API-set dependencies are provided by Windows and are not bundled.\n\n"
   "## Bundled third-party DLLs\n\n")
-if(_packaged_vcpkg_dlls)
-  foreach(_dll IN LISTS _packaged_vcpkg_dlls)
+if(_packaged_conan_dlls)
+  foreach(_dll IN LISTS _packaged_conan_dlls)
     file(APPEND "${PACKAGE_STAGE}/DEPENDENCIES.md" "- `${_dll}`\n")
   endforeach()
 else()
@@ -240,14 +218,14 @@ else()
   file(APPEND "${PACKAGE_STAGE}/DEPENDENCIES.md" "- None detected.\n")
 endif()
 file(APPEND "${PACKAGE_STAGE}/DEPENDENCIES.md"
-  "\n## Included vcpkg copyright notices\n\n"
-  "All ports installed by the runtime-only x64-windows manifest build are listed; this includes header-only and static-linked dependencies.\n\n")
+  "\n## Included Conan package licenses\n\n"
+  "All Conan host dependencies are listed, including header-only and static-linked dependencies.\n\n")
 foreach(_package IN LISTS _license_packages)
   file(APPEND "${PACKAGE_STAGE}/DEPENDENCIES.md" "- `${_package}`\n")
 endforeach()
 file(APPEND "${PACKAGE_STAGE}/DEPENDENCIES.md"
   "\nTest-only GoogleTest, cjpeg/jpegtran tools, Python and test fixtures are not included.\n")
 
-message(STATUS "Bundled third-party DLLs: ${_packaged_vcpkg_dlls}")
+message(STATUS "Bundled third-party DLLs: ${_packaged_conan_dlls}")
 message(STATUS "Bundled MSVC/OpenMP DLLs: ${_packaged_msvc_dlls}")
-message(STATUS "Included vcpkg license notices for ${_license_packages}")
+message(STATUS "Included Conan license notices for ${_license_packages}")
