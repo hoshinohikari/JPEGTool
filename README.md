@@ -68,6 +68,16 @@ Batch scanning recognizes `.jpg`, `.jpeg`, `.jpe`, and `.jfif` without regard to
 
 When only `--subsampling 420` is requested, files that already use 4:2:0 are skipped. When another operation is also requested, JPEGTool performs that operation without attempting a second chroma downsampling.
 
+Batch mode processes one photo at a time by default. Set `--jobs` to a positive integer to allow multiple photos to run at once. In batch mode, `--memory-limit` sets the total estimated image processing budget in MiB.
+
+```powershell
+.\jpegtool.exe batch "D:\Photos" --recursive --subsampling 420 --jobs 4 --memory-limit 8192
+```
+
+With `--jobs` greater than 1 and no explicit limit, JPEGTool uses half of the available physical memory at startup, rounded down to whole MiB. The budget applies to JPEG processing estimates. Actual process memory also includes overhead such as worker threads, logs, and reports.
+
+JPEGTool divides the budget evenly among the workers it starts. For example, four workers share an 8192 MiB budget at 2048 MiB each. The effective worker count is capped by the number of actionable photos, available logical CPUs, and whole MiB in the budget. If a photo exceeds its worker's share, that photo fails and the batch continues. Lower `--jobs` or raise the total budget to give large photos more room. The JSON summary includes `requested_jobs`, `effective_jobs`, `batch_memory_budget_bytes`, and `per_worker_memory_limit_bytes`.
+
 Compare images and inspect diagnostics:
 
 ```powershell

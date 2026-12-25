@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cctype>
 #include <chrono>
@@ -35,6 +36,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -42,6 +44,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -79,6 +82,8 @@ struct CommandLine {
   std::string chroma_quality{"auto"};
   std::optional<std::uint8_t> fixed_chroma_quality;
   std::optional<std::uint64_t> memory_limit_mib;
+  std::optional<std::string> batch_jobs_argument;
+  std::uint64_t batch_jobs{1};
   bool info{};
   bool optimize{};
   bool auto_orient{};
@@ -129,6 +134,10 @@ struct BatchReport {
   std::optional<std::int64_t> saved_bytes;
   std::optional<double> saved_percent;
   double elapsed_ms{};
+  std::uint64_t requested_jobs{1};
+  std::size_t effective_jobs{};
+  std::optional<std::uint64_t> batch_memory_budget_bytes;
+  std::optional<std::uint64_t> per_worker_memory_limit_bytes;
   std::vector<BatchItemReport> items;
 };
 
@@ -444,13 +453,49 @@ class LoggingSession {
   return result;
 }
 
+thread_local std::ostream* batch_stdout_override = nullptr;
+thread_local std::ostream* batch_stderr_override = nullptr;
+
+[[nodiscard]] std::ostream& cli_stdout() {
+  return batch_stdout_override == nullptr ? std::cout
+                                          : *batch_stdout_override;
+}
+
+[[nodiscard]] std::ostream& cli_stderr() {
+  return batch_stderr_override == nullptr ? std::cerr
+                                          : *batch_stderr_override;
+}
+
+class ScopedCliOutputCapture {
+ public:
+  ScopedCliOutputCapture()
+      : previous_stdout_(batch_stdout_override),
+        previous_stderr_(batch_stderr_override) {
+    batch_stdout_override = &stdout_;
+    batch_stderr_override = &stderr_;
+  }
+
+  ~ScopedCliOutputCapture() {
+    batch_stdout_override = previous_stdout_;
+    batch_stderr_override = previous_stderr_;
+  }
+
+  [[nodiscard]] std::string stdout_text() const { return stdout_.str(); }
+
+ private:
+  std::ostringstream stdout_;
+  std::ostringstream stderr_;
+  std::ostream* previous_stdout_{};
+  std::ostream* previous_stderr_{};
+};
+
 [[nodiscard]] bool write_json(const auto& report) {
   std::string serialized;
   if (glz::write<glz::opts{.skip_null_members = false}>(report, serialized)) {
     return false;
   }
-  std::cout << serialized << '\n';
-  return static_cast<bool>(std::cout);
+  cli_stdout() << serialized << '\n';
+  return static_cast<bool>(cli_stdout());
 }
 
 [[nodiscard]] std::string sampling_name(jpegtool::JpegSampling sampling) {
@@ -1331,7 +1376,7 @@ read_published_jpeg_bytes(
   if (logger) {
     logger->error("{}", error.message);
   } else {
-    std::cerr << "error: " << error.message << '\n';
+    cli_stderr() << "error: " << error.message << '\n';
   }
   if (json) {
     const ErrorReport report{
@@ -1340,7 +1385,7 @@ read_published_jpeg_bytes(
         .message = error.message,
     };
     if (!write_json(report)) {
-      std::cerr << "error: unable to serialize the error report as JSON\n";
+      cli_stderr() << "error: unable to serialize the error report as JSON\n";
       return static_cast<int>(ExitCode::encoding_or_verification);
     }
   }
@@ -1454,7 +1499,7 @@ read_published_jpeg_bytes(
     return static_cast<int>(ExitCode::success);
   }
 
-  std::cout << "JPEG info: " << report.input << '\n'
+  cli_stdout() << "JPEG info: " << report.input << '\n'
             << "Bytes: " << report.input_bytes << '\n'
             << "Stored: " << report.stored_size.width << " x "
             << report.stored_size.height << "; display: "
@@ -1466,7 +1511,7 @@ read_published_jpeg_bytes(
             << (report.orientation_present ? " (present)" : " (default)")
             << '\n';
   for (const ComponentInfoReport& component : report.components) {
-    std::cout << "Component " << static_cast<unsigned>(component.id)
+    cli_stdout() << "Component " << static_cast<unsigned>(component.id)
               << ": sampling "
               << static_cast<unsigned>(component.sampling_factor[0]) << 'x'
               << static_cast<unsigned>(component.sampling_factor[1])
@@ -1477,7 +1522,7 @@ read_published_jpeg_bytes(
               << static_cast<unsigned>(component.quantization_table_id)
               << '\n';
   }
-  std::cout << "ICC profile: " << report.icc_profile.status << " ("
+  cli_stdout() << "ICC profile: " << report.icc_profile.status << " ("
             << report.icc_profile.fragment_count << " fragments, "
             << report.icc_profile.payload_bytes << " payload bytes)\n";
   std::vector<std::string> executable_transforms;
@@ -1486,13 +1531,13 @@ read_published_jpeg_bytes(
       executable_transforms.push_back(transform.transform);
     }
   }
-  std::cout << "Perfect transforms: "
+  cli_stdout() << "Perfect transforms: "
             << (executable_transforms.empty()
                     ? "none"
                     : join_strings(executable_transforms, ", "))
             << '\n';
   for (const auto& warning : report.metadata_warnings) {
-    std::cout << "Warning: " << warning << '\n';
+    cli_stdout() << "Warning: " << warning << '\n';
   }
   return static_cast<int>(ExitCode::success);
 }
@@ -2455,7 +2500,7 @@ read_published_jpeg_bytes(
     return static_cast<int>(ExitCode::success);
   }
 
-  std::cout << "Wrote " << report.output << '\n'
+  cli_stdout() << "Wrote " << report.output << '\n'
             << "Dimensions: " << report.input_size.width << " x "
             << report.input_size.height << " -> " << report.output_size.width
             << " x " << report.output_size.height << '\n'
@@ -2473,10 +2518,10 @@ read_published_jpeg_bytes(
             << "Verification: " << report.verification << "; estimated memory: "
             << report.estimated_memory_bytes << " bytes\n";
   if (report.chroma_filter.has_value()) {
-    std::cout << "Chroma conversion: 4:4:4 -> 4:2:0; filter "
+    cli_stdout() << "Chroma conversion: 4:4:4 -> 4:2:0; filter "
               << *report.chroma_filter;
     if (report.chroma_quality_mode == "auto") {
-      std::cout << "; auto; candidate pairs "
+      cli_stdout() << "; auto; candidate pairs "
                 << report.chroma_candidate_pairs << "; count-only trials "
                 << report.chroma_trial_encodes << "; final encodes "
                 << report.final_encodes << '\n'
@@ -2491,7 +2536,7 @@ read_published_jpeg_bytes(
                        *report.chroma_sample_error_increment_calibration_ticket)
                 << ")\n";
     } else {
-      std::cout << "; fixed quality "
+      cli_stdout() << "; fixed quality "
                 << static_cast<unsigned>(*report.chroma_quality) << "; trial encodes "
                 << report.chroma_trial_encodes << "; final encodes "
                 << report.final_encodes << '\n';
@@ -2503,27 +2548,27 @@ read_published_jpeg_bytes(
       return metric.decibels.has_value() ? std::to_string(*metric.decibels)
                                          : std::string{"infinite"};
     };
-    std::cout << "Quality analysis: mean/max Delta E 00 "
+    cli_stdout() << "Quality analysis: mean/max Delta E 00 "
               << quality.delta_e00.mean << " / "
               << quality.delta_e00.maximum << "; Cb/Cr PSNR "
               << psnr(quality.channels.cb) << " / "
               << psnr(quality.channels.cr) << " dB; decoder "
               << quality.decoder << '\n';
-    std::cout << "Chroma overshoot beyond 3x3 input range: Cb above/below "
+    cli_stdout() << "Chroma overshoot beyond 3x3 input range: Cb above/below "
               << quality.chroma_overshoot.cb_above_local_max << " / "
               << quality.chroma_overshoot.cb_below_local_min
               << "; Cr above/below "
               << quality.chroma_overshoot.cr_above_local_max << " / "
               << quality.chroma_overshoot.cr_below_local_min << '\n';
     for (const auto& region : quality.worst_regions) {
-      std::cout << "Worst local region (" << region.x << ", " << region.y
+      cli_stdout() << "Worst local region (" << region.x << ", " << region.y
                 << ") " << region.width << " x " << region.height
                 << ": mean/max Delta E 00 " << region.mean_delta_e00 << " / "
                 << region.maximum_delta_e00 << '\n';
     }
   }
   for (const std::string& warning : report.warnings) {
-    std::cout << "Warning: " << warning << '\n';
+    cli_stdout() << "Warning: " << warning << '\n';
   }
   return static_cast<int>(ExitCode::success);
 }
@@ -3171,7 +3216,21 @@ struct BatchPlan {
   output << "{\"mode\":\"batch\",\"status\":\"" << report.status
          << "\",\"total\":" << report.total << ",\"succeeded\":"
          << report.succeeded << ",\"skipped\":" << report.skipped
-         << ",\"failed\":" << report.failed << ",\"input_bytes\":"
+         << ",\"failed\":" << report.failed << ",\"requested_jobs\":"
+         << report.requested_jobs << ",\"effective_jobs\":"
+         << report.effective_jobs << ",\"batch_memory_budget_bytes\":";
+  if (report.batch_memory_budget_bytes.has_value()) {
+    output << *report.batch_memory_budget_bytes;
+  } else {
+    output << "null";
+  }
+  output << ",\"per_worker_memory_limit_bytes\":";
+  if (report.per_worker_memory_limit_bytes.has_value()) {
+    output << *report.per_worker_memory_limit_bytes;
+  } else {
+    output << "null";
+  }
+  output << ",\"input_bytes\":"
          << report.input_bytes << ",\"output_bytes\":" << report.output_bytes
          << ",\"saved_bytes\":";
   if (report.saved_bytes.has_value()) {
@@ -3211,22 +3270,11 @@ struct BatchPlan {
                    : static_cast<int>(ExitCode::encoding_or_verification);
 }
 
-class ScopedCoutCapture {
- public:
-  ScopedCoutCapture() : previous_(std::cout.rdbuf(buffer_.rdbuf())) {}
-  ~ScopedCoutCapture() { std::cout.rdbuf(previous_); }
-  [[nodiscard]] std::string contents() const { return buffer_.str(); }
-
- private:
-  std::ostringstream buffer_;
-  std::streambuf* previous_;
-};
-
 [[nodiscard]] int run_single_json(
     CommandLine& command_line,
     const std::optional<std::uint64_t>& memory_limit_bytes,
     const std::shared_ptr<spdlog::logger>& logger, std::string& report) {
-  ScopedCoutCapture capture;
+  ScopedCliOutputCapture capture;
   int result = 0;
   try {
     result = command_line.info
@@ -3243,11 +3291,172 @@ class ScopedCoutCapture {
                 "JPEGTool failed: " + std::string(error.what())),
         command_line.json, logger);
   }
-  report = capture.contents();
+  report = capture.stdout_text();
   return result;
 }
 
-[[nodiscard]] int run_batch(
+[[nodiscard]] BatchItemReport run_batch_item(
+    const CommandLine& command_line, const BatchWorkItem& work,
+    const std::optional<std::uint64_t>& memory_limit_bytes,
+    const std::optional<std::uint64_t>& memory_limit_mib,
+    const std::shared_ptr<spdlog::logger>& logger) {
+  const auto item_started = std::chrono::steady_clock::now();
+  BatchItemReport item;
+  try {
+    item.input = path_to_utf8(work.input);
+    item.output = command_line.info ? std::string{} : path_to_utf8(work.output);
+
+    if (work.status == "failed") {
+      item.status = "failed";
+      item.detail = work.detail;
+      item.exit_code = static_cast<int>(ExitCode::file_or_resource);
+    } else if (work.status == "skipped") {
+      item.status = "skipped";
+      item.detail = work.detail;
+    } else {
+      std::error_code target_error;
+      const bool output_exists =
+          !command_line.info &&
+          std::filesystem::exists(work.output, target_error);
+      if (target_error) {
+        item.status = "failed";
+        item.detail = "Unable to inspect the output path.";
+        item.exit_code = static_cast<int>(ExitCode::file_or_resource);
+      } else if (output_exists && !command_line.overwrite) {
+        item.status = "skipped";
+        item.detail = "Output already exists.";
+      } else {
+        std::error_code file_error;
+        const auto input_size =
+            std::filesystem::file_size(work.input, file_error);
+        if (!file_error) {
+          item.input_bytes = input_size;
+        }
+
+        CommandLine single = command_line;
+        single.input = item.input;
+        single.output_path = command_line.info
+                                 ? std::nullopt
+                                 : std::optional{path_to_utf8(work.output)};
+        single.output_used = !command_line.info;
+        single.json = true;
+        single.memory_limit_mib = memory_limit_mib;
+        if (command_line.subsampling_used && !command_line.info) {
+          single.info = true;
+          std::string info_json;
+          const int info_status = run_single_json(
+              single, memory_limit_bytes, logger, info_json);
+          single.info = false;
+          if (info_status == static_cast<int>(ExitCode::success) &&
+              info_json.find("\"sampling\":\"420\"") != std::string::npos) {
+            if (command_line.optimize || command_line.auto_orient ||
+                !command_line.operations.empty() ||
+                command_line.encoding_used || command_line.analyze_quality) {
+              single.subsampling_used = false;
+              single.subsampling.clear();
+              single.chroma_filter_used = false;
+              single.chroma_quality_used = false;
+              single.fixed_chroma_quality.reset();
+              single.batch_redundant_subsampling_skipped = true;
+            } else {
+              item.status = "skipped";
+              item.detail = "Input is already 4:2:0.";
+            }
+          } else if (info_status != static_cast<int>(ExitCode::success)) {
+            item.status = "failed";
+            item.exit_code = info_status;
+            item.detail = json_message(info_json);
+            item.report_json = std::move(info_json);
+          }
+        }
+
+        if (item.status.empty()) {
+          item.status = "pending";
+        }
+        if (item.status == "pending") {
+          const int process_status =
+              run_single_json(single, memory_limit_bytes, logger,
+                              item.report_json);
+          item.exit_code = process_status;
+          if (process_status == static_cast<int>(ExitCode::success)) {
+            item.status = "succeeded";
+            if (!command_line.info) {
+              file_error.clear();
+              const auto output_size =
+                  std::filesystem::file_size(work.output, file_error);
+              if (!file_error) {
+                item.output_bytes = output_size;
+              }
+            }
+          } else {
+            item.status = "failed";
+            item.detail = json_message(item.report_json);
+          }
+        }
+
+      }
+    }
+  } catch (const std::bad_alloc&) {
+    ScopedCliOutputCapture capture;
+    item.exit_code = emit_failure(
+        failure(ExitCode::file_or_resource, "process",
+                "Not enough memory to process the JPEG."),
+        true, logger);
+    item.report_json = capture.stdout_text();
+    item.status = "failed";
+    item.detail = json_message(item.report_json);
+  } catch (const std::exception& error) {
+    ScopedCliOutputCapture capture;
+    item.exit_code = emit_failure(
+        failure(ExitCode::file_or_resource, "process",
+                "JPEGTool failed: " + std::string(error.what())),
+        true, logger);
+    item.report_json = capture.stdout_text();
+    item.status = "failed";
+    item.detail = json_message(item.report_json);
+  }
+  item.elapsed_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - item_started)
+                        .count();
+  return item;
+}
+
+void write_batch_progress(const BatchItemReport& item, std::size_t index,
+                          std::size_t total, bool info_mode,
+                          std::mutex& progress_mutex) {
+  std::lock_guard<std::mutex> lock(progress_mutex);
+  std::cerr << '[' << index + 1 << '/' << total << "] " << item.status << ' '
+            << item.input;
+  if (!item.detail.empty()) {
+    std::cerr << ' ' << item.detail;
+  } else if (item.status == "succeeded" && !info_mode) {
+    std::cerr << ' ' << item.input_bytes << " -> " << item.output_bytes
+              << " bytes";
+  }
+  std::cerr << " (" << item.elapsed_ms << " ms)\n";
+}
+
+[[nodiscard]] CliResult<std::uint64_t> automatic_batch_memory_budget_bytes() {
+  MEMORYSTATUSEX memory_status{};
+  memory_status.dwLength =
+      static_cast<DWORD>(sizeof(memory_status));
+  if (!GlobalMemoryStatusEx(&memory_status)) {
+    return std::unexpected(failure(
+        ExitCode::file_or_resource, "batch",
+        "Unable to query available physical memory. Specify --memory-limit."));
+  }
+  constexpr std::uint64_t bytes_per_mib = 1024ULL * 1024ULL;
+  const std::uint64_t budget_mib =
+      (memory_status.ullAvailPhys / 2) / bytes_per_mib;
+  if (budget_mib == 0) {
+    return std::unexpected(failure(
+        ExitCode::file_or_resource, "batch",
+        "Available memory is too low for parallel batch work. Specify --memory-limit."));
+  }
+  return budget_mib * bytes_per_mib;
+}
+
+[[nodiscard]] int run_batch_with_jobs(
     const CommandLine& command_line, BatchPlan plan,
     const std::optional<std::uint64_t>& memory_limit_bytes,
     const std::shared_ptr<spdlog::logger>& logger) {
@@ -3257,7 +3466,21 @@ class ScopedCoutCapture {
                 *plan.initialization_error),
         command_line.json, logger);
   }
-  for (const BatchWorkItem& item : plan.items) {
+
+  constexpr std::uint64_t bytes_per_mib = 1024ULL * 1024ULL;
+  const auto started = std::chrono::steady_clock::now();
+  BatchReport report;
+  report.total = plan.items.size();
+  report.requested_jobs = command_line.batch_jobs;
+  report.batch_memory_budget_bytes = memory_limit_bytes;
+
+  std::vector<bool> actionable(plan.items.size(), false);
+  std::size_t actionable_count = 0;
+  for (std::size_t index = 0; index < plan.items.size(); ++index) {
+    BatchWorkItem& item = plan.items[index];
+    if (item.status == "failed") {
+      continue;
+    }
     std::error_code error;
     const bool output_exists =
         !command_line.info && std::filesystem::exists(item.output, error);
@@ -3267,11 +3490,66 @@ class ScopedCoutCapture {
                   "Unable to inspect a batch output path."),
           command_line.json, logger);
     }
-    if (command_line.info || item.status == "failed" ||
-        (output_exists && !command_line.overwrite)) {
+    if (output_exists && !command_line.overwrite) {
+      item.status = "skipped";
+      item.detail = "Output already exists.";
       continue;
     }
-    std::filesystem::create_directories(item.output.parent_path(), error);
+    actionable[index] = true;
+    ++actionable_count;
+  }
+
+  std::optional<std::uint64_t> per_worker_memory_limit_bytes;
+  std::optional<std::uint64_t> per_worker_memory_limit_mib =
+      command_line.memory_limit_mib;
+  if (command_line.batch_jobs == 1) {
+    report.effective_jobs = actionable_count == 0 ? 0 : 1;
+    per_worker_memory_limit_bytes = memory_limit_bytes;
+  } else if (actionable_count > 0) {
+    std::uint64_t batch_memory_budget_bytes = 0;
+    if (memory_limit_bytes.has_value()) {
+      batch_memory_budget_bytes = *memory_limit_bytes;
+    } else {
+      auto automatic_budget = automatic_batch_memory_budget_bytes();
+      if (!automatic_budget) {
+        return emit_failure(automatic_budget.error(), command_line.json,
+                            logger);
+      }
+      batch_memory_budget_bytes = *automatic_budget;
+    }
+    report.batch_memory_budget_bytes = batch_memory_budget_bytes;
+
+    const std::uint64_t budget_mib =
+        batch_memory_budget_bytes / bytes_per_mib;
+    const std::uint64_t detected_workers =
+        std::max(1U, std::thread::hardware_concurrency());
+    const std::uint64_t effective_worker_ceiling =
+        std::min({command_line.batch_jobs,
+                  static_cast<std::uint64_t>(actionable_count),
+                  detected_workers, budget_mib});
+    if (effective_worker_ceiling == 0) {
+      return emit_failure(
+          failure(ExitCode::file_or_resource, "batch",
+                  "The batch memory budget is too small for a worker."),
+          command_line.json, logger);
+    }
+    per_worker_memory_limit_mib = budget_mib / effective_worker_ceiling;
+    per_worker_memory_limit_bytes =
+        *per_worker_memory_limit_mib * bytes_per_mib;
+    report.effective_jobs =
+        static_cast<std::size_t>(effective_worker_ceiling);
+  } else if (memory_limit_bytes.has_value()) {
+    report.batch_memory_budget_bytes = memory_limit_bytes;
+  }
+  report.per_worker_memory_limit_bytes = per_worker_memory_limit_bytes;
+
+  for (std::size_t index = 0; index < plan.items.size(); ++index) {
+    if (!actionable[index] || command_line.info) {
+      continue;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(plan.items[index].output.parent_path(),
+                                        error);
     if (error) {
       return emit_failure(
           failure(ExitCode::file_or_resource, "batch",
@@ -3280,124 +3558,78 @@ class ScopedCoutCapture {
     }
   }
 
-  const auto started = std::chrono::steady_clock::now();
-  BatchReport report;
-  report.total = plan.items.size();
-  report.items.reserve(plan.items.size());
-  std::uint64_t successful_input_bytes = 0;
+  CommandLine single_template = command_line;
+  single_template.batch_inputs.clear();
+  single_template.batch_output_directory.reset();
+  single_template.batch_jobs_argument.reset();
+  report.items.resize(plan.items.size());
 
-  for (std::size_t index = 0; index < plan.items.size(); ++index) {
-    const auto item_started = std::chrono::steady_clock::now();
-    BatchWorkItem& work = plan.items[index];
-    BatchItemReport item;
-    item.input = path_to_utf8(work.input);
-    item.output = command_line.info ? std::string{} : path_to_utf8(work.output);
-    std::error_code target_error;
-    const bool output_exists =
-        !command_line.info &&
-        std::filesystem::exists(work.output, target_error);
-
-    if (work.status == "failed") {
-      item.status = "failed";
-      item.detail = work.detail;
-      item.exit_code = static_cast<int>(ExitCode::file_or_resource);
-    } else if (target_error) {
-      item.status = "failed";
-      item.detail = "Unable to inspect the output path.";
-      item.exit_code = static_cast<int>(ExitCode::file_or_resource);
-    } else if (output_exists && !command_line.overwrite) {
-      item.status = "skipped";
-      item.detail = "Output already exists.";
-    } else {
-      std::error_code file_error;
-      const auto input_size = std::filesystem::file_size(work.input, file_error);
-      if (!file_error) {
-        item.input_bytes = input_size;
+  std::mutex progress_mutex;
+  std::atomic<std::size_t> next_index{};
+  auto process_items = [&] {
+    while (true) {
+      const std::size_t index =
+          next_index.fetch_add(1, std::memory_order_relaxed);
+      if (index >= plan.items.size()) {
+        return;
       }
+      BatchItemReport item = run_batch_item(
+          single_template, plan.items[index], per_worker_memory_limit_bytes,
+          per_worker_memory_limit_mib, logger);
+      report.items[index] = std::move(item);
+      write_batch_progress(report.items[index], index, report.total,
+                           command_line.info, progress_mutex);
+    }
+  };
 
-      CommandLine single = command_line;
-      single.input = item.input;
-      single.output_path = command_line.info
-                               ? std::nullopt
-                               : std::optional{path_to_utf8(work.output)};
-      single.output_used = !command_line.info;
-      single.json = true;
-      if (command_line.subsampling_used && !command_line.info) {
-        single.info = true;
-        std::string info_json;
-        const int info_status = run_single_json(
-            single, memory_limit_bytes, logger, info_json);
-        single.info = false;
-        if (info_status == static_cast<int>(ExitCode::success) &&
-            info_json.find("\"sampling\":\"420\"") != std::string::npos) {
-          if (command_line.optimize || command_line.auto_orient ||
-              !command_line.operations.empty() ||
-              command_line.encoding_used || command_line.analyze_quality) {
-            single.subsampling_used = false;
-            single.subsampling.clear();
-            single.chroma_filter_used = false;
-            single.chroma_quality_used = false;
-            single.fixed_chroma_quality.reset();
-            single.batch_redundant_subsampling_skipped = true;
-          } else {
-            item.status = "skipped";
-            item.detail = "Input is already 4:2:0.";
-          }
-        } else if (info_status != static_cast<int>(ExitCode::success)) {
-          item.status = "failed";
-          item.exit_code = info_status;
-          item.detail = json_message(info_json);
-          item.report_json = info_json;
-        }
+  if (report.effective_jobs <= 1) {
+    report.effective_jobs = actionable_count == 0 ? 0 : 1;
+    process_items();
+  } else {
+    std::vector<std::jthread> workers;
+    try {
+      workers.reserve(report.effective_jobs);
+      for (std::size_t index = 0; index < report.effective_jobs; ++index) {
+        workers.emplace_back(process_items);
       }
-
-      if (item.status.empty()) {
-        item.status = "pending";
-      }
-      if (item.status == "pending") {
-        const int process_status =
-            run_single_json(single, memory_limit_bytes, logger,
-                            item.report_json);
-        item.exit_code = process_status;
-        if (process_status == static_cast<int>(ExitCode::success)) {
-          item.status = "succeeded";
-          if (!command_line.info) {
-            file_error.clear();
-            const auto output_size =
-                std::filesystem::file_size(work.output, file_error);
-            if (!file_error) {
-              item.output_bytes = output_size;
-              successful_input_bytes += item.input_bytes;
-              report.input_bytes += item.input_bytes;
-              report.output_bytes += item.output_bytes;
-            }
-          }
-        } else {
-          item.status = "failed";
-          item.detail = json_message(item.report_json);
-        }
+    } catch (const std::exception& error) {
+      if (logger) {
+        logger->warn("Created {} of {} batch workers: {}",
+                     workers.size(), report.effective_jobs, error.what());
       }
     }
-    item.elapsed_ms = std::chrono::duration<double, std::milli>(
-                         std::chrono::steady_clock::now() - item_started)
-                         .count();
+
+    if (workers.empty()) {
+      report.effective_jobs = 1;
+      per_worker_memory_limit_bytes = report.batch_memory_budget_bytes;
+      if (report.batch_memory_budget_bytes.has_value()) {
+        per_worker_memory_limit_mib =
+            *report.batch_memory_budget_bytes / bytes_per_mib;
+      }
+      report.per_worker_memory_limit_bytes = per_worker_memory_limit_bytes;
+      process_items();
+    } else {
+      report.effective_jobs = workers.size();
+      for (std::jthread& worker : workers) {
+        worker.join();
+      }
+    }
+  }
+
+  std::uint64_t successful_input_bytes = 0;
+  for (const BatchItemReport& item : report.items) {
     if (item.status == "succeeded") {
       ++report.succeeded;
+      if (!command_line.info) {
+        successful_input_bytes += item.input_bytes;
+        report.input_bytes += item.input_bytes;
+        report.output_bytes += item.output_bytes;
+      }
     } else if (item.status == "skipped") {
       ++report.skipped;
     } else {
       ++report.failed;
     }
-    std::cerr << '[' << index + 1 << '/' << report.total << "] "
-              << item.status << ' ' << item.input;
-    if (!item.detail.empty()) {
-      std::cerr << ' ' << item.detail;
-    } else if (item.status == "succeeded" && !command_line.info) {
-      std::cerr << ' ' << item.input_bytes << " -> " << item.output_bytes
-                << " bytes";
-    }
-    std::cerr << " (" << item.elapsed_ms << " ms)\n";
-    report.items.push_back(std::move(item));
   }
 
   report.status = report.failed == 0 ? "success" : "partial";
@@ -3422,11 +3654,22 @@ class ScopedCoutCapture {
     }
     return report.failed == 0 ? 0 : 1;
   }
+
   std::cout << "Batch summary\n"
             << "  Total: " << report.total << '\n'
             << "  Succeeded: " << report.succeeded << '\n'
             << "  Skipped: " << report.skipped << '\n'
-            << "  Failed: " << report.failed << '\n';
+            << "  Failed: " << report.failed << '\n'
+            << "  Jobs: " << report.effective_jobs << " of "
+            << report.requested_jobs << '\n';
+  if (report.batch_memory_budget_bytes.has_value()) {
+    std::cout << "  Batch memory budget: "
+              << *report.batch_memory_budget_bytes << " bytes\n";
+  }
+  if (report.per_worker_memory_limit_bytes.has_value()) {
+    std::cout << "  Per-worker memory limit: "
+              << *report.per_worker_memory_limit_bytes << " bytes\n";
+  }
   if (!command_line.info) {
     std::cout << "  Input size: " << report.input_bytes << " bytes\n"
               << "  Output size: " << report.output_bytes << " bytes\n";
@@ -3481,6 +3724,10 @@ class ScopedCoutCapture {
     program.add_argument("--output-dir")
         .metavar("PATH")
         .help("Write results to this output directory.");
+    program.add_argument("--jobs")
+        .metavar("COUNT")
+        .store_into(command_line.batch_jobs_argument.emplace())
+        .help("Maximum number of photos to process at the same time.");
   } else {
     program.add_argument("input")
         .metavar("JPEG")
@@ -3688,6 +3935,21 @@ class ScopedCoutCapture {
   if (program.is_used("--log-file")) {
     command_line.log_file = program.get<std::string>("--log-file");
   }
+  if (command_line.batch && program.is_used("--jobs")) {
+    const std::string& value =
+        program.get<std::string>("--jobs");
+    const char* first = value.data();
+    const char* last = first + value.size();
+    const auto [end, parse_error] =
+        std::from_chars(first, last, command_line.batch_jobs);
+    if (parse_error != std::errc{} || end != last ||
+        command_line.batch_jobs == 0) {
+      return emit_failure(
+          failure(ExitCode::invalid_arguments, "arguments",
+                  "--jobs must be a positive integer."),
+          command_line.json, nullptr);
+    }
+  }
   if (program.is_used("--memory-limit")) {
     if (*command_line.memory_limit_mib == 0) {
       if (command_line.batch) {
@@ -3770,8 +4032,8 @@ class ScopedCoutCapture {
 
   try {
     if (command_line.batch) {
-      return run_batch(command_line, std::move(*batch_plan),
-                       memory_limit_bytes, logger);
+      return run_batch_with_jobs(command_line, std::move(*batch_plan),
+                                 memory_limit_bytes, logger);
     }
     if (command_line.info) {
       return run_info(command_line, memory_limit_bytes, logger);

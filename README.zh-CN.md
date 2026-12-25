@@ -68,6 +68,16 @@ JPEGTool 是一个 Windows x64 命令行工具，支持在 JPEG 系数层面进�
 
 只请求 `--subsampling 420` 时，已使用 4:2:0 的照片会跳过。如果还请求了其他操作，JPEGTool 会执行这些操作，并跳过重复的色度降采样。
 
+批处理默认逐张执行。`--jobs` 接受正整数，用于指定最多同时处理多少张照片。批处理的 `--memory-limit` 以 MiB 为单位，设定整批同时处理照片的总估算内存预算。
+
+```powershell
+.\jpegtool.exe batch "D:\Photos" --recursive --subsampling 420 --jobs 4 --memory-limit 8192
+```
+
+指定 `--jobs` 大于 1 且省略内存上限时，JPEGTool 使用批处理启动时可用物理内存的一半，向下取整到 MiB。预算约束的是 JPEG 处理的估算内存。实际进程内存还包括线程、日志和报告等开销。
+
+总预算由实际启动的工作线程均分。例如 4 个线程共享 8192 MiB 时，每个线程有 2048 MiB。实际线程数受可处理照片数量、可用逻辑 CPU 数量和总预算的整 MiB 数限制。某张照片超出工作线程的份额时，该照片标记为失败，批处理继续。可以减少 `--jobs` 或提高总预算，给大图留出更多内存。JSON 汇总字段为 `requested_jobs`、`effective_jobs`、`batch_memory_budget_bytes` 和 `per_worker_memory_limit_bytes`。
+
 比较和诊断：
 
 ```powershell

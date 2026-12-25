@@ -84,6 +84,7 @@ def main():
     assert help_result.returncode == 0, help_result.stderr
     assert "--recursive" in help_result.stdout
     assert "--output-dir" in help_result.stdout
+    assert "--jobs" in help_result.stdout
     missing_inputs = run(binary, "batch", "--json")
     assert missing_inputs.returncode == 2
     assert "input path" in json.loads(missing_inputs.stdout)["message"]
@@ -316,6 +317,8 @@ def main():
         limited_report = json.loads(limited.stdout)
         assert (limited_report["failed"], limited_report["succeeded"]) == (1, 1), limited_report
 
+        verify_parallel_jobs(binary, root, first, second, large_input)
+
         relative_directory = root / "relative input"
         relative_directory.mkdir()
         relative_image = relative_directory / "bare.jpg"
@@ -394,7 +397,7 @@ def main():
         shutil.copyfile(second, same_name_right)
         output = root / "shared output"
         conflict = run(binary, "batch", left, right, "--output-dir", output,
-                       "--optimize", "--json")
+                       "--optimize", "--jobs", "2", "--json")
         assert conflict.returncode == 1
         conflict_report = json.loads(conflict.stdout)
         assert conflict_report["failed"] == 2
@@ -426,6 +429,82 @@ def main():
                             "--json")
             assert protected.returncode == 1
             assert digest(copied_first) == hash_before_log_conflict
+
+
+def verify_parallel_jobs(binary, root, first, second, large_input):
+    bad = root / "bad parallel input.jpg"
+    bad.write_bytes(b"not a JPEG")
+    mib = 1024 * 1024
+    originals = {path: digest(path) for path in (first, second, bad, large_input)}
+    serial_output = root / "jobs serial"
+    serial = run(binary, "batch", first, second, bad, "--optimize",
+                 "--output-dir", serial_output, "--json")
+    assert serial.returncode == 1, (serial.stdout, serial.stderr)
+    serial_report = json.loads(serial.stdout)
+    assert serial_report["requested_jobs"] == serial_report["effective_jobs"] == 1
+
+    parallel_output = root / "jobs parallel"
+    parallel = run(binary, "batch", first, second, bad, "--optimize", "--json",
+                   "--jobs", "2", "--memory-limit", "17",
+                   "--output-dir", parallel_output)
+    assert parallel.returncode == 1, (parallel.stdout, parallel.stderr)
+    report = json.loads(parallel.stdout)
+    assert report["requested_jobs"] == 2
+    assert 1 <= report["effective_jobs"] <= 2
+    assert report["batch_memory_budget_bytes"] == 17 * mib
+    assert report["per_worker_memory_limit_bytes"] == (
+        17 // report["effective_jobs"] * mib
+    )
+    assert (report["succeeded"], report["failed"]) == (2, 1)
+    assert [(item["input"], item["status"]) for item in report["items"]] == [
+        (item["input"], item["status"]) for item in serial_report["items"]
+    ]
+    for source in (first, second):
+        assert (parallel_output / source.name).read_bytes() == (
+            serial_output / source.name
+        ).read_bytes()
+    assert not (parallel_output / bad.name).exists()
+
+    inspection = run(binary, "batch", first, second, "--info", "--jobs", "2",
+                     "--json")
+    assert inspection.returncode == 0, (inspection.stdout, inspection.stderr)
+    inspection_report = json.loads(inspection.stdout)
+    assert inspection_report["batch_memory_budget_bytes"] > 0
+    assert inspection_report["succeeded"] == 2
+    assert all(item["report"]["mode"] == "info"
+               for item in inspection_report["items"])
+
+    one_input = run(binary, "batch", first, "--info", "--jobs", "1000",
+                    "--memory-limit", "8", "--json")
+    assert one_input.returncode == 0, (one_input.stdout, one_input.stderr)
+    one_report = json.loads(one_input.stdout)
+    assert (one_report["requested_jobs"], one_report["effective_jobs"]) == (1000, 1)
+    assert one_report["per_worker_memory_limit_bytes"] == 8 * mib
+
+    constrained = run(
+        binary, "batch", large_input, first, "--optimize", "--json",
+        "--jobs", "2", "--memory-limit", "4", "--output-dir", root / "jobs limited",
+    )
+    assert constrained.returncode == 1, (constrained.stdout, constrained.stderr)
+    constrained_report = json.loads(constrained.stdout)
+    assert constrained_report["batch_memory_budget_bytes"] == 4 * mib
+    assert 1 <= constrained_report["effective_jobs"] <= 2
+    assert constrained_report["per_worker_memory_limit_bytes"] == (
+        4 // constrained_report["effective_jobs"] * mib
+    )
+    assert constrained_report["per_worker_memory_limit_bytes"] == 2 * mib
+    assert (constrained_report["succeeded"], constrained_report["failed"]) == (1, 1)
+    assert not (root / "jobs limited" / large_input.name).exists()
+
+    for invalid_jobs in ("0", "-1", "2.5"):
+        invalid = run(binary, "batch", first, "--info", "--jobs", invalid_jobs,
+                      "--json")
+        assert invalid.returncode == 2, (invalid.stdout, invalid.stderr)
+        assert json.loads(invalid.stdout)["status"] == "error"
+
+    single = run(binary, first, "--info", "--jobs", "2")
+    assert single.returncode == 2, (single.stdout, single.stderr)
+    assert all(digest(path) == before for path, before in originals.items())
 
 
 if __name__ == "__main__":
